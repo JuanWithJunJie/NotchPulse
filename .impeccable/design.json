@@ -1,0 +1,159 @@
+{
+  "schemaVersion": 2,
+  "name": "NotchPulse",
+  "description": "Native macOS Dynamic Notch HUD design system for multi-agent AI companionship — hardware-native MacBook Pro camera bezel continuity, zero-duplication glanceability, calm resting states, and tactile 8-bit audiovisual feedback.",
+  "colors": {
+    "bezel-black": "#000000",
+    "obsidian-canvas": "#0C0D10",
+    "surface-row": "#15171C",
+    "surface-row-hover": "#1C1F26",
+    "surface-inset": "#07080A",
+    "surface-amber-tint": "#2C220F",
+    "border-hairline": "#1B1E24",
+    "border-elevated": "#292D36",
+    "ink-primary": "#F5F7FA",
+    "ink-secondary": "#B8C0CC",
+    "ink-muted": "#727A88",
+    "state-running": "#5CA8FF",
+    "state-running-spark": "#9EE0FF",
+    "state-attention": "#FABD3D",
+    "state-attention-cta": "#F5C766",
+    "state-attention-ink": "#1F1705",
+    "state-completed": "#3DDB8F",
+    "state-completed-spark": "#B8FFD6",
+    "state-error": "#F56166",
+    "state-idle": "#94A3BD",
+    "brand-antigravity": "#4285F4",
+    "brand-claude": "#D97757",
+    "brand-codex": "#10B981",
+    "brand-deepseek": "#4D6BFE",
+    "brand-iterm": "#4B5563"
+  },
+  "colorMeta": {
+    "bezel-black": { "role": "Collapsed notch fill seamlessly matching MacBook physical bezel" },
+    "obsidian-canvas": { "role": "Expanded drawer backdrop at 98.5% opacity" },
+    "state-running": { "role": "Active streaming / tool execution indicator and mascot fill" },
+    "state-attention": { "role": "Genuine human-in-the-loop question or blocking tool approval" },
+    "state-completed": { "role": "Completed turn, done step, and healthy >40% quota" },
+    "state-error": { "role": "Failed step, error state, and critical <=15% quota" },
+    "state-idle": { "role": "Serene resting standby state" }
+  },
+  "typography": {
+    "sans": "SF Pro Text, PingFang SC, -apple-system, sans-serif",
+    "rounded": "SF Pro Rounded, PingFang SC, -apple-system, sans-serif",
+    "mono": "SF Mono, Menlo, monospace",
+    "base-size": "12px",
+    "scale": {
+      "micro": "9.5px",
+      "caption": "10.5px",
+      "body": "11.5px",
+      "row-title": "12px",
+      "expanded-title": "12.5px",
+      "quota-readout": "11px"
+    }
+  },
+  "typographyMeta": {
+    "telemetryDigits": "SF Mono monospaced digits prevent horizontal jitter on live updates",
+    "quotaReadouts": "SF Pro Rounded bold 11pt-12.5pt for approachable numeric legibility",
+    "recencyFormat": "Always relative to updatedAt (刚刚, Xm前, Xh前, Xd前), never startedAt"
+  },
+  "rounded": {
+    "badge": "4.5px",
+    "button": "7px",
+    "inset": "8px",
+    "alert": "9px",
+    "card": "10px",
+    "notch-collapsed": "12px",
+    "notch-expanded": "20px",
+    "app-icon": "22.37%"
+  },
+  "spacing": {
+    "base": "4px",
+    "gutter": "12px",
+    "row-gap": "5px",
+    "card-pad-x": "10px",
+    "card-pad-y": "6px",
+    "notch-deadzone-pad": "24px"
+  },
+  "shadows": {
+    "notch-collapsed": "0 2px 6px rgba(0, 0, 0, 0.30)",
+    "notch-expanded": "0 10px 24px rgba(0, 0, 0, 0.60)",
+    "mascot-active-glow": "0 0 5px currentColor (0.55 opacity)",
+    "mascot-calm-glow": "0 0 4px currentColor (0.20 opacity)"
+  },
+  "motion": {
+    "shellSpring": { "response": 0.30, "dampingFraction": 0.84 },
+    "accordionSpring": { "response": 0.28, "dampingFraction": 0.86 },
+    "hoverExpandDelayMs": 65,
+    "hoverCollapseDelayMs": 220,
+    "autoExpandDurationSec": 10.0,
+    "earCelebrationWindowSec": 25.0,
+    "cardFreshCompletionWindowSec": 300.0,
+    "pixelCadenceSec": 0.24
+  },
+  "brand": {
+    "northStar": "The Living Bezel",
+    "appIconDirection": "P1 Apple Porcelain-Silver Squircle + 80%-Fill Matte-Obsidian Rounded-Block Companion + Single Emerald Status Dot (#10A37F)",
+    "assets": {
+      "appIconIcns": "brand/AppIcon.icns",
+      "appIconPng": "brand/AppIcon_1024.png",
+      "appIconFullbleedPng": "brand/AppIcon_fullbleed_1024.png",
+      "logoMarkSvg": "brand/notchpulse-mark.svg",
+      "logoLockupLightSvg": "brand/notchpulse-logo.svg",
+      "logoLockupDarkSvg": "brand/notchpulse-logo-dark.svg"
+    }
+  },
+  "components": {
+    "notch-shell": {
+      "description": "Hardware-anchored bezel container with concave top flare and intrinsic expanded height.",
+      "variants": ["collapsed-ears", "expanded-drawer", "auto-peek-10s"],
+      "geometry": {
+        "hardwareNotch14MBP": { "width": 185, "height": 32 },
+        "collapsedWidthFormula": "hardwareNotchWidth + 118",
+        "expandedWidthFormula": "max(560, hardwareNotchWidth + 368)",
+        "topFlareCollapsed": 8,
+        "topFlareExpanded": 14
+      }
+    },
+    "top-bar": {
+      "description": "3-zone split header flanking the camera cutout with official quota wing and 4 control icons.",
+      "variants": ["hardware-notch", "external-display"],
+      "deadZoneFormula": "hardwareNotchWidth + 24"
+    },
+    "pixel-mascot": {
+      "description": "11x9 rounded-pixel animated companion across 5 states plus serene calm completed resting mode.",
+      "variants": ["running", "waitingApproval", "completed-celebrating", "completed-calm", "error", "idle"]
+    },
+    "session-row": {
+      "description": "Compact single-line accordion row with zero-duplication expanded detail body.",
+      "variants": ["collapsed", "expanded", "attention-amber"]
+    },
+    "action-card": {
+      "description": "High-contrast amber intervention banner for genuine questions and blocking tool approvals.",
+      "variants": ["waiting-human-question", "blocking-permission-approval"]
+    },
+    "task-checklist": {
+      "description": "Conditional progress well rendered strictly when unfinishedCount > 0, sorted by urgency.",
+      "variants": ["in-progress-compact", "expanded-all"]
+    },
+    "usage-detail": {
+      "description": "Official Antigravity 5h/7d quota dashboard synced via agy usage --json.",
+      "variants": ["remaining-percent", "used-percent"]
+    }
+  },
+  "narrative": {
+    "namedRules": [
+      "The Single-Signal Rule",
+      "The Bezel-Merge Rule",
+      "The Quota Traffic-Light Rule",
+      "The Recency-Over-Birth Rule",
+      "The Monospace Telemetry Rule",
+      "The Physical Dead-Zone Rule",
+      "The Intrinsic-Fit Rule",
+      "The Always-Present Ear Rule",
+      "The Hide-Done-Tasks Rule",
+      "The Zero-Duplication Rule",
+      "The Quiet-After-Celebration Rule"
+    ]
+  }
+}

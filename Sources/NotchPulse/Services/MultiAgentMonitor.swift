@@ -1,0 +1,1745 @@
+import AppKit
+import Foundation
+import SQLite3
+
+/// Monitors local AI coding agents across their real macOS storage formats:
+/// 1. DeepSeek Harness 0.2.x (~/.dsh/sessions/*/*/session.v4.jsonl.zstd + session_projcache) & legacy ~/.deepseek
+/// 2. Codex CLI / VS Code / Desktop (~/.codex/sessions/YYYY/MM/DD/*.jsonl[.zst] + state_5.sqlite / thread_history_1.sqlite)
+/// 3. Claude Code CLI & Desktop (~/.claude/projects/*/*.jsonl + Claude/claude-code-sessions)
+/// 4. iTerm2 active coding tabs
+final class MultiAgentMonitor {
+    private weak var state: AppState?
+    private var timer: DispatchSourceTimer?
+    private let queue = DispatchQueue(label: "com.notchpulse.multi-agent-monitor", qos: .utility)
+
+    private struct CachedFile {
+        var modDate: Date
+        var size: UInt64
+        var session: AgentSession
+        var waitingPrompt: String?
+        var completedFlag: Bool
+        var errorFlag: Bool = false
+        var turnOpen: Bool
+        var eventSeq: String
+    }
+
+    private var claudeCache: [String: CachedFile] = [:]
+    private var codexCache: [String: CachedFile] = [:]
+    private var deepseekCache: [String: CachedFile] = [:]
+    private var lastITermPoll: Date = .distantPast
+
+    private static let zstdPath: String? = {
+        for candidate in ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd"] {
+            if FileManager.default.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }()
+
+    init(state: AppState) {
+        self.state = state
+    }
+
+    func start() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 0.4, repeating: 2.0)
+        timer.setEventHandler { [weak self] in
+            self?.tick()
+        }
+        timer.resume()
+        self.timer = timer
+    }
+
+    func stop() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    private func tick() {
+        let now = Date()
+        scanDeepSeekHarness(now: now)
+        scanCodexLocal(now: now)
+        scanClaudeLocal(now: now)
+
+        if now.timeIntervalSince(lastITermPoll) >= 5.0 {
+            lastITermPoll = now
+            scanITermTabs(now: now)
+        }
+    }
+
+    // MARK: - 1. Claude Code (~/.claude/projects/*/*.jsonl + Claude Desktop claude-code-sessions)
+
+    private func scanClaudeLocal(now: Date) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let projectsDir = home.appendingPathComponent(".claude/projects", isDirectory: true)
+        let activeCutoff = now.addingTimeInterval(-24 * 3600)
+
+        // Optional metadata enrichment from Claude Desktop's built-in Claude Code sessions
+        let desktopMetaByCliId = loadClaudeDesktopMetadata(home: home, activeCutoff: activeCutoff)
+
+        var results: [AgentSession] = []
+
+        if let projectDirs = try? FileManager.default.contentsOfDirectory(
+            at: projectsDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for projDir in projectDirs {
+                guard let files = try? FileManager.default.contentsOfDirectory(
+                    at: projDir,
+                    includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+                    options: [.skipsHiddenFiles]
+                ) else { continue }
+
+                for file in files where file.pathExtension == "jsonl" {
+                    guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+                          let modDate = attrs[.modificationDate] as? Date,
+                          let size = attrs[.size] as? UInt64,
+                          modDate >= activeCutoff else { continue }
+
+                    let key = file.path
+                    let parsed: CachedFile
+                    if let cached = claudeCache[key], cached.modDate == modDate && cached.size == size {
+                        parsed = cached
+                    } else if let fresh = parseClaudeTranscript(
+                        file: file,
+                        projFolder: projDir.lastPathComponent,
+                        modDate: modDate,
+                        size: size,
+                        desktopMeta: desktopMetaByCliId[file.deletingPathExtension().lastPathComponent]
+                    ) {
+                        claudeCache[key] = fresh
+                        parsed = fresh
+                    } else {
+                        continue
+                    }
+
+                    var live = parsed.session
+                    let age = now.timeIntervalSince(modDate)
+                    if parsed.errorFlag {
+                        live.state = .error
+                        live.pendingHumanPrompt = nil
+                        live.eventToken = "cc-err-\(parsed.eventSeq)"
+                    } else if let wp = parsed.waitingPrompt, age < 6 * 3600 {
+                        live.state = .waitingApproval
+                        live.pendingHumanPrompt = wp
+                        live.currentAction = "等待你确认：\(wp)"
+                        live.eventToken = "cc-wait-\(parsed.eventSeq)"
+                    } else if parsed.turnOpen && age < 90 {
+                        live.state = .running
+                        live.pendingHumanPrompt = nil
+                        live.eventToken = "cc-run-\(parsed.eventSeq)"
+                    } else if parsed.completedFlag || (!live.tasks.isEmpty && live.tasks.allSatisfy({ $0.status == .done })) {
+                        live.state = .completed
+                        live.pendingHumanPrompt = nil
+                        live.eventToken = "cc-done-\(parsed.eventSeq)"
+                    } else if age < 45 {
+                        live.state = .running
+                        live.pendingHumanPrompt = nil
+                        live.eventToken = "cc-run-\(parsed.eventSeq)"
+                    } else {
+                        live.state = .idle
+                        live.pendingHumanPrompt = nil
+                    }
+                    results.append(live)
+                }
+            }
+        }
+
+        results.sort { $0.updatedAt > $1.updatedAt }
+        let top = Array(results.prefix(4))
+        Task { @MainActor [weak self] in
+            self?.state?.updateClaudeLocalSessions(top)
+        }
+    }
+
+    private struct ClaudeDesktopMeta {
+        let title: String
+        let cwd: String
+        let lastActivityAt: Date
+    }
+
+    private func loadClaudeDesktopMetadata(home: URL, activeCutoff: Date) -> [String: ClaudeDesktopMeta] {
+        var map: [String: ClaudeDesktopMeta] = [:]
+        let root = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions", isDirectory: true)
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return map }
+
+        for case let fileURL as URL in enumerator {
+            guard fileURL.pathExtension == "json",
+                  fileURL.lastPathComponent.hasPrefix("local_"),
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+                  let modDate = attrs[.modificationDate] as? Date,
+                  modDate >= activeCutoff,
+                  let data = try? Data(contentsOf: fileURL),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (obj["isArchived"] as? Bool) != true,
+                  let cliId = obj["cliSessionId"] as? String, !cliId.isEmpty else { continue }
+
+            let title = (obj["title"] as? String) ?? ""
+            let cwd = (obj["cwd"] as? String) ?? ""
+            let tsMs = obj["lastActivityAt"] as? Double
+            let actDate = tsMs.map { Date(timeIntervalSince1970: $0 / 1000.0) } ?? modDate
+            map[cliId] = ClaudeDesktopMeta(title: title, cwd: cwd, lastActivityAt: actDate)
+        }
+        return map
+    }
+
+    private func parseClaudeTranscript(
+        file: URL,
+        projFolder: String,
+        modDate: Date,
+        size: UInt64,
+        desktopMeta: ClaudeDesktopMeta?
+    ) -> CachedFile? {
+        guard let data = try? Data(contentsOf: file),
+              let content = String(data: data, encoding: .utf8) else { return nil }
+
+        let allLines = content.split(separator: "\n", omittingEmptySubsequences: true)
+        let slice = allLines.suffix(160)
+
+        var customTitle = desktopMeta?.title ?? ""
+        var firstPrompt = ""
+        var lastPrompt = ""
+        var lastAction = "Claude Code 会话"
+        var lastAssistantText = ""
+        var tasks: [TaskStep] = []
+        var taskIndexById: [String: Int] = [:]
+        var pendingToolWait: String?
+        var completed = false
+        var isApiError = false
+        var turnOpen = false
+
+        // Capture initial custom-title or first human prompt even on long sessions (> 160 lines)
+        if allLines.count > 160 {
+            for line in allLines.prefix(24) {
+                guard let ld = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: ld) as? [String: Any] else { continue }
+                let t = obj["type"] as? String ?? ""
+                if t == "custom-title", let ct = obj["customTitle"] as? String, !ct.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    customTitle = ct.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else if t == "user", firstPrompt.isEmpty, let msg = obj["message"] as? [String: Any] {
+                    if let txt = msg["content"] as? String {
+                        let c = cleanOneLine(txt)
+                        if !c.isEmpty && !c.hasPrefix("<") { firstPrompt = c }
+                    } else if let arr = msg["content"] as? [[String: Any]],
+                              !arr.contains(where: { ($0["type"] as? String) == "tool_result" }),
+                              let txt = arr.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String {
+                        let c = cleanOneLine(txt)
+                        if !c.isEmpty && !c.hasPrefix("<") { firstPrompt = c }
+                    }
+                }
+            }
+        }
+
+        let projectName: String = {
+            if let cwd = desktopMeta?.cwd, !cwd.isEmpty {
+                return URL(fileURLWithPath: cwd).lastPathComponent
+            }
+            return projFolder
+                .replacingOccurrences(of: "-", with: "/")
+                .split(separator: "/")
+                .last
+                .map(String.init) ?? projFolder
+        }()
+
+        for line in slice {
+            guard let ld = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: ld) as? [String: Any] else { continue }
+
+            let type = obj["type"] as? String ?? ""
+
+            if type == "custom-title" {
+                if let t = obj["customTitle"] as? String, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    customTitle = t.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                continue
+            }
+
+            if type == "last-prompt" {
+                // Emitted by Claude Code at the conclusion of a turn
+                if !isApiError && pendingToolWait == nil && !lastAssistantText.isEmpty {
+                    completed = true
+                    turnOpen = false
+                }
+                continue
+            }
+
+            if type == "system" {
+                if (obj["subtype"] as? String) == "turn_duration" {
+                    turnOpen = false
+                    if !isApiError && pendingToolWait == nil {
+                        completed = true
+                    }
+                }
+                continue
+            }
+
+            if type == "user", let msg = obj["message"] as? [String: Any] {
+                if let text = msg["content"] as? String {
+                    let clean = cleanOneLine(text)
+                    if !clean.isEmpty && !clean.hasPrefix("<") {
+                        if firstPrompt.isEmpty { firstPrompt = clean }
+                        lastPrompt = clean
+                        pendingToolWait = nil
+                        completed = false
+                        isApiError = false
+                        turnOpen = true
+                        lastAssistantText = ""
+                    }
+                } else if let arr = msg["content"] as? [[String: Any]] {
+                    let hasToolResult = arr.contains { ($0["type"] as? String) == "tool_result" }
+                    let textBlock = arr.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String
+                    if hasToolResult {
+                        // Tool output arrived -> previous tool call/question resolved, turn still running
+                        pendingToolWait = nil
+                        completed = false
+                        isApiError = false
+                        turnOpen = true
+                    } else if let t = textBlock {
+                        let clean = cleanOneLine(t)
+                        if !clean.isEmpty && !clean.hasPrefix("<") {
+                            if firstPrompt.isEmpty { firstPrompt = clean }
+                            lastPrompt = clean
+                            pendingToolWait = nil
+                            completed = false
+                            isApiError = false
+                            turnOpen = true
+                            lastAssistantText = ""
+                        }
+                    }
+                }
+            } else if type == "assistant",
+                      let msg = obj["message"] as? [String: Any],
+                      let blocks = msg["content"] as? [[String: Any]] {
+                let stopReason = msg["stop_reason"] as? String ?? ""
+                let msgIsApiErr = (obj["isApiErrorMessage"] as? Bool) == true
+                    || ((obj["error"] as? String)?.isEmpty == false)
+                var sawToolUse = false
+                var textParts: [String] = []
+
+                for block in blocks {
+                    let bType = block["type"] as? String ?? ""
+                    if bType == "text", let t = block["text"] as? String {
+                        let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { textParts.append(trimmed) }
+                    } else if bType == "tool_use" {
+                        sawToolUse = true
+                        let name = block["name"] as? String ?? ""
+                        let input = block["input"] as? [String: Any] ?? [:]
+
+                        if name == "TodoWrite", let todos = input["todos"] as? [[String: Any]] {
+                            tasks = todos.enumerated().compactMap { idx, item in
+                                let title = item["content"] as? String ?? item["title"] as? String ?? ""
+                                guard !title.isEmpty else { return nil }
+                                return TaskStep(
+                                    id: "cc-\(idx)-\(title.hashValue)",
+                                    title: title,
+                                    status: TaskStepStatus(rawStatus: item["status"] as? String ?? "pending")
+                                )
+                            }
+                            taskIndexById = Dictionary(uniqueKeysWithValues: tasks.enumerated().map { ($0.element.id, $0.offset) })
+                        } else if name == "TaskCreate" {
+                            let subject = (input["subject"] as? String) ?? (input["description"] as? String) ?? ""
+                            if !subject.isEmpty {
+                                let stepId = (block["id"] as? String) ?? "cc-task-\(tasks.count)"
+                                let step = TaskStep(id: stepId, title: subject, status: .pending)
+                                taskIndexById[stepId] = tasks.count
+                                tasks.append(step)
+                            }
+                        } else if name == "TaskUpdate" {
+                            let stRaw = input["status"] as? String
+                            let subject = input["subject"] as? String
+                            if let tid = input["taskId"] as? String, let idx = Int(tid), idx > 0, idx - 1 < tasks.count {
+                                if let stRaw { tasks[idx - 1].status = TaskStepStatus(rawStatus: stRaw) }
+                                if let subject, !subject.isEmpty { tasks[idx - 1].title = subject }
+                            } else if let subject, let idx = tasks.firstIndex(where: { $0.title == subject }), let stRaw {
+                                tasks[idx].status = TaskStepStatus(rawStatus: stRaw)
+                            }
+                        } else if name == "AskUserQuestion" {
+                            let q = ((input["questions"] as? [[String: Any]])?.first?["question"] as? String)
+                                ?? "Claude Code 正在等你回答问题"
+                            pendingToolWait = q
+                            lastAction = "等待回答：\(q)"
+                        } else if name == "ExitPlanMode" {
+                            pendingToolWait = "Claude Code 已完成方案规划，等待你确认执行"
+                            lastAction = "等待你确认计划"
+                        } else if !name.isEmpty {
+                            lastAction = "调用 \(name)"
+                        }
+                    }
+                }
+
+                if !textParts.isEmpty {
+                    let combined = textParts.joined(separator: "\n")
+                    lastAssistantText = combined
+                    if !sawToolUse {
+                        let firstClean = cleanMarkdownSummary(combined)
+                        if !firstClean.isEmpty { lastAction = firstClean }
+                    }
+                }
+
+                if msgIsApiErr || lastAssistantText.hasPrefix("API Error:") {
+                    isApiError = true
+                    pendingToolWait = nil
+                    completed = false
+                    turnOpen = false
+                } else if sawToolUse {
+                    isApiError = false
+                    completed = false
+                    turnOpen = (pendingToolWait == nil)
+                } else if stopReason == "end_turn" || stopReason == "stop_sequence" {
+                    isApiError = false
+                    pendingToolWait = nil
+                    completed = true
+                    turnOpen = false
+                }
+            }
+        }
+
+        if !isApiError && completed && pendingToolWait == nil, let trailingQ = detectTrailingQuestion(in: lastAssistantText) {
+            pendingToolWait = trailingQ
+        }
+
+        if lastPrompt.isEmpty && firstPrompt.isEmpty && customTitle.isEmpty && tasks.isEmpty { return nil }
+
+        let convId = file.deletingPathExtension().lastPathComponent
+        let cleanProjName = (projectName == NSUserName()) ? "" : projectName
+        let titlePrompt = firstPrompt.isEmpty ? lastPrompt : firstPrompt
+        let title: String
+        if !customTitle.isEmpty {
+            title = customTitle
+        } else if !titlePrompt.isEmpty {
+            title = cleanProjName.isEmpty
+                ? String(titlePrompt.prefix(36))
+                : "\(cleanProjName) · \(String(titlePrompt.prefix(28)))"
+        } else {
+            title = cleanProjName.isEmpty ? "Claude Code" : "\(cleanProjName) · Claude Code"
+        }
+
+        let jumpApp = (desktopMeta != nil) ? "Claude" : "iTerm2"
+        let session = AgentSession(
+            id: "cc-local-\(convId)",
+            title: title,
+            source: .claudeCode,
+            secondaryBadge: nil,
+            promptPreview: lastPrompt.isEmpty ? "" : "你: \(lastPrompt)",
+            currentAction: lastAction,
+            pendingHumanPrompt: pendingToolWait,
+            tasks: tasks,
+            state: .idle,
+            startedAt: modDate.addingTimeInterval(-120),
+            updatedAt: modDate,
+            jumpTargetApp: jumpApp,
+            jumpWindowHint: projectName
+        )
+        return CachedFile(
+            modDate: modDate,
+            size: size,
+            session: session,
+            waitingPrompt: pendingToolWait,
+            completedFlag: completed,
+            errorFlag: isApiError,
+            turnOpen: turnOpen,
+            eventSeq: "\(allLines.count)-\(size)"
+        )
+    }
+
+    // MARK: - 2. Codex (~/.codex/sessions/*.jsonl[.zst] + state_5.sqlite & thread_history_1.sqlite)
+
+    private func scanCodexLocal(now: Date) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let activeCutoff = now.addingTimeInterval(-24 * 3600)
+        var byThreadId: [String: AgentSession] = [:]
+
+        // Load AI-generated Codex thread names from state_5.sqlite (e.g. "Respond to greeting")
+        let codexNameById = loadCodexThreadNames(home: home, activeCutoff: activeCutoff)
+
+        // Path A: Scan live/compressed rollout files from today & yesterday
+        let sessionsRoot = home.appendingPathComponent(".codex/sessions", isDirectory: true)
+        if FileManager.default.fileExists(atPath: sessionsRoot.path) {
+            let cal = Calendar.current
+            let candidateDates = [
+                cal.date(byAdding: .day, value: 1, to: now) ?? now,
+                now,
+                cal.date(byAdding: .day, value: -1, to: now) ?? now
+            ]
+
+            for date in candidateDates {
+                let comps = cal.dateComponents([.year, .month, .day], from: date)
+                guard let y = comps.year, let m = comps.month, let d = comps.day else { continue }
+                let dayDir = sessionsRoot
+                    .appendingPathComponent(String(format: "%04d", y))
+                    .appendingPathComponent(String(format: "%02d", m))
+                    .appendingPathComponent(String(format: "%02d", d))
+
+                guard let files = try? FileManager.default.contentsOfDirectory(
+                    at: dayDir,
+                    includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+                    options: [.skipsHiddenFiles]
+                ) else { continue }
+
+                for file in files {
+                    let name = file.lastPathComponent
+                    guard name.hasSuffix(".jsonl") || name.hasSuffix(".jsonl.zst") else { continue }
+                    guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+                          let modDate = attrs[.modificationDate] as? Date,
+                          let size = attrs[.size] as? UInt64,
+                          modDate >= activeCutoff else { continue }
+
+                    let key = file.path
+                    let parsed: CachedFile
+                    if let cached = codexCache[key], cached.modDate == modDate && cached.size == size {
+                        parsed = cached
+                    } else if let fresh = parseCodexTranscript(file: file, modDate: modDate, size: size) {
+                        codexCache[key] = fresh
+                        parsed = fresh
+                    } else {
+                        continue
+                    }
+
+                    var live = parsed.session
+                    // Prefer Codex's official sidebar thread name from state_5.sqlite when available
+                    let rawThreadId = live.id.hasPrefix("codex-") ? String(live.id.dropFirst(6)) : live.id
+                    if let officialName = codexNameById[rawThreadId], !officialName.isEmpty {
+                        live.title = String(officialName.prefix(40))
+                    }
+                    let age = now.timeIntervalSince(modDate)
+                    if let wp = parsed.waitingPrompt, age < 6 * 3600 {
+                        live.state = .waitingApproval
+                        live.pendingHumanPrompt = wp
+                        live.currentAction = "等待你确认：\(wp)"
+                        live.eventToken = "cx-wait-\(parsed.eventSeq)"
+                    } else if parsed.turnOpen && age < 90 {
+                        live.state = .running
+                        live.pendingHumanPrompt = nil
+                        live.eventToken = "cx-run-\(parsed.eventSeq)"
+                    } else if parsed.completedFlag {
+                        live.state = .completed
+                        live.pendingHumanPrompt = nil
+                        live.eventToken = "cx-done-\(parsed.eventSeq)"
+                    } else if age < 40 {
+                        live.state = .running
+                        live.pendingHumanPrompt = nil
+                        live.eventToken = "cx-run-\(parsed.eventSeq)"
+                    } else {
+                        live.state = .idle
+                        live.pendingHumanPrompt = nil
+                    }
+                    byThreadId[live.id] = live
+                }
+            }
+        }
+
+        // Path B: Read modern Codex SQLite (~/.codex/state_5.sqlite + thread_history_1.sqlite)
+        let sqliteSessions = scanCodexSQLite(home: home, now: now, activeCutoff: activeCutoff)
+        for s in sqliteSessions {
+            if let existing = byThreadId[s.id] {
+                if s.updatedAt > existing.updatedAt {
+                    byThreadId[s.id] = s
+                }
+            } else {
+                byThreadId[s.id] = s
+            }
+        }
+
+        var results = Array(byThreadId.values)
+        results.sort { $0.updatedAt > $1.updatedAt }
+        let top = Array(results.prefix(4))
+        Task { @MainActor [weak self] in
+            self?.state?.updateCodexLocalSessions(top)
+        }
+    }
+
+    private func parseCodexTranscript(file: URL, modDate: Date, size: UInt64) -> CachedFile? {
+        let content: String
+        if file.lastPathComponent.hasSuffix(".zst") {
+            guard let decompressed = decompressZstd(path: file.path) else { return nil }
+            content = decompressed
+        } else {
+            guard let data = try? Data(contentsOf: file),
+                  let str = String(data: data, encoding: .utf8) else { return nil }
+            content = str
+        }
+
+        let lines = content.split(separator: "\n", omittingEmptySubsequences: true)
+        var threadId = extractCodexThreadId(fromFilename: file.lastPathComponent)
+        var cwdName = "Codex"
+        var sourceHint = "cli"
+        var firstPrompt = ""
+        var lastPrompt = ""
+        var lastAction = "Codex 会话"
+        var lastAssistantText = ""
+        var tasks: [TaskStep] = []
+        var waitingPrompt: String?
+        var completed = false
+        var turnOpen = false
+
+        for line in lines.prefix(6) {
+            guard let ld = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: ld) as? [String: Any],
+                  (obj["type"] as? String) == "session_meta",
+                  let payload = obj["payload"] as? [String: Any] else { continue }
+            if let id = payload["id"] as? String, !id.isEmpty { threadId = id }
+            if let cwd = payload["cwd"] as? String, !cwd.isEmpty {
+                cwdName = URL(fileURLWithPath: cwd).lastPathComponent
+            }
+            if let src = payload["source"] as? String, !src.isEmpty {
+                sourceHint = src
+            } else if let orig = payload["originator"] as? String, !orig.isEmpty {
+                sourceHint = orig
+            }
+        }
+
+        for line in lines.suffix(140) {
+            guard let ld = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: ld) as? [String: Any] else { continue }
+
+            let topType = obj["type"] as? String ?? ""
+            let payload = obj["payload"] as? [String: Any] ?? [:]
+
+            if topType == "event_msg" {
+                let evType = payload["type"] as? String ?? ""
+                switch evType {
+                case "user_message":
+                    waitingPrompt = nil
+                    completed = false
+                    turnOpen = true
+                    lastAssistantText = ""
+                    if let msg = payload["message"] as? String {
+                        let clean = cleanOneLine(msg)
+                        if !clean.isEmpty {
+                            if firstPrompt.isEmpty { firstPrompt = clean }
+                            lastPrompt = clean
+                        }
+                    }
+                case "task_started", "turn_started":
+                    turnOpen = true
+                    completed = false
+                case "task_complete", "turn_complete":
+                    waitingPrompt = nil
+                    completed = true
+                    turnOpen = false
+                    if let lastMsg = payload["last_agent_message"] as? String {
+                        lastAssistantText = lastMsg
+                        let summary = cleanMarkdownSummary(lastMsg)
+                        if !summary.isEmpty { lastAction = summary }
+                    } else if lastAction == "Codex 会话" {
+                        lastAction = "本轮任务已完成"
+                    }
+                case "turn_aborted":
+                    waitingPrompt = nil
+                    turnOpen = false
+                case "exec_approval_request", "apply_patch_approval_request":
+                    let cmd = (payload["command"] as? [String])?.joined(separator: " ")
+                        ?? (payload["reason"] as? String)
+                        ?? "Codex 请求执行审批"
+                    waitingPrompt = cmd
+                    lastAction = "待审批：\(cmd)"
+                case "request_user_input":
+                    let q = (payload["question"] as? String) ?? "Codex 正在等待你的输入"
+                    waitingPrompt = q
+                    lastAction = "待输入：\(q)"
+                default:
+                    break
+                }
+            } else if topType == "response_item" {
+                let itemType = payload["type"] as? String ?? ""
+                if itemType == "function_call" || itemType == "custom_tool_call" {
+                    let name = payload["name"] as? String ?? ""
+                    turnOpen = true
+                    if name == "update_plan", let argsStr = payload["arguments"] as? String,
+                       let argData = argsStr.data(using: .utf8),
+                       let argObj = try? JSONSerialization.jsonObject(with: argData) as? [String: Any],
+                       let plan = argObj["plan"] as? [[String: Any]] {
+                        tasks = plan.enumerated().compactMap { idx, item in
+                            guard let step = item["step"] as? String else { return nil }
+                            return TaskStep(
+                                id: "codex-step-\(idx)",
+                                title: step,
+                                status: TaskStepStatus(rawStatus: item["status"] as? String ?? "pending")
+                            )
+                        }
+                    } else if name == "request_user_input" {
+                        waitingPrompt = "Codex 正在等待你的选择或输入"
+                    } else if !name.isEmpty {
+                        lastAction = "调用 \(name)"
+                    }
+                } else if itemType == "function_call_output" {
+                    waitingPrompt = nil
+                } else if (payload["role"] as? String) == "assistant",
+                          let contentArr = payload["content"] as? [[String: Any]] {
+                    let texts = contentArr.compactMap { $0["text"] as? String }
+                    if !texts.isEmpty {
+                        let joined = texts.joined(separator: "\n")
+                        lastAssistantText = joined
+                        let summary = cleanMarkdownSummary(joined)
+                        if !summary.isEmpty { lastAction = summary }
+                    }
+                } else if (payload["role"] as? String) == "user",
+                          let contentArr = payload["content"] as? [[String: Any]],
+                          let text = contentArr.first(where: { ($0["type"] as? String) == "input_text" })?["text"] as? String {
+                    let clean = cleanOneLine(text)
+                    if !clean.isEmpty && !clean.hasPrefix("#") && !clean.hasPrefix("<") {
+                        if firstPrompt.isEmpty { firstPrompt = clean }
+                        lastPrompt = clean
+                    }
+                }
+            }
+        }
+
+        if completed && waitingPrompt == nil, let trailingQ = detectTrailingQuestion(in: lastAssistantText) {
+            waitingPrompt = trailingQ
+        }
+
+        if lastPrompt.isEmpty && firstPrompt.isEmpty && tasks.isEmpty { return nil }
+
+        let cleanCwd = (cwdName == NSUserName()) ? "" : cwdName
+        let titlePrompt = firstPrompt.isEmpty ? lastPrompt : firstPrompt
+        let title: String
+        if titlePrompt.isEmpty {
+            title = cleanCwd.isEmpty ? "Codex" : "\(cleanCwd) · Codex"
+        } else {
+            title = cleanCwd.isEmpty ? String(titlePrompt.prefix(36)) : "\(cleanCwd) · \(String(titlePrompt.prefix(28)))"
+        }
+        let session = AgentSession(
+            id: "codex-\(threadId)",
+            title: title,
+            source: .codex,
+            secondaryBadge: nil,
+            promptPreview: lastPrompt.isEmpty ? "" : "你: \(lastPrompt)",
+            currentAction: lastAction,
+            pendingHumanPrompt: waitingPrompt,
+            tasks: tasks,
+            state: .idle,
+            startedAt: modDate.addingTimeInterval(-90),
+            updatedAt: modDate,
+            jumpTargetApp: codexJumpApp(forSource: sourceHint),
+            jumpWindowHint: cwdName
+        )
+        return CachedFile(
+            modDate: modDate,
+            size: size,
+            session: session,
+            waitingPrompt: waitingPrompt,
+            completedFlag: completed,
+            turnOpen: turnOpen,
+            eventSeq: "\(lines.count)-\(size)"
+        )
+    }
+
+    private func loadCodexThreadNames(home: URL, activeCutoff: Date) -> [String: String] {
+        var map: [String: String] = [:]
+        let statePath = home.appendingPathComponent(".codex/state_5.sqlite").path
+        guard FileManager.default.fileExists(atPath: statePath) else { return map }
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(statePath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+              let db else {
+            if let db { sqlite3_close(db) }
+            return map
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 120)
+
+        let cutoffSec = Int64(activeCutoff.timeIntervalSince1970)
+        let sql = """
+        SELECT id, COALESCE(TRIM(name), '')
+        FROM threads
+        WHERE COALESCE(archived, 0) = 0 AND updated_at >= ?
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return map }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, cutoffSec)
+
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let id = sqliteString(stmt, 0)
+            let name = cleanOneLine(sqliteString(stmt, 1))
+            if !id.isEmpty && !name.isEmpty {
+                map[id] = name
+            }
+        }
+        return map
+    }
+
+    private func scanCodexSQLite(home: URL, now: Date, activeCutoff: Date) -> [AgentSession] {
+        let statePath = home.appendingPathComponent(".codex/state_5.sqlite").path
+        guard FileManager.default.fileExists(atPath: statePath) else { return [] }
+
+        var stateDB: OpaquePointer?
+        guard sqlite3_open_v2(statePath, &stateDB, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+              let stateDB else {
+            if let stateDB { sqlite3_close(stateDB) }
+            return []
+        }
+        defer { sqlite3_close(stateDB) }
+        sqlite3_busy_timeout(stateDB, 150)
+
+        let cutoffSec = Int64(activeCutoff.timeIntervalSince1970)
+        let sql = """
+        SELECT id,
+               COALESCE(NULLIF(TRIM(name), ''), NULLIF(TRIM(title), ''), ''),
+               COALESCE(first_user_message, ''),
+               COALESCE(cwd, ''),
+               updated_at,
+               COALESCE(source, 'cli'),
+               COALESCE(created_at, updated_at)
+        FROM threads
+        WHERE COALESCE(archived, 0) = 0 AND updated_at >= ?
+        ORDER BY updated_at DESC
+        LIMIT 6
+        """
+
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(stateDB, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, cutoffSec)
+
+        struct ThreadRow {
+            let id: String
+            let title: String
+            let firstMsg: String
+            let cwd: String
+            let updatedAt: Date
+            let createdAt: Date
+            let source: String
+        }
+
+        var rows: [ThreadRow] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let id = sqliteString(stmt, 0)
+            let title = sqliteString(stmt, 1)
+            let firstMsg = sqliteString(stmt, 2)
+            let cwd = sqliteString(stmt, 3)
+            let upd = Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 4)))
+            let src = sqliteString(stmt, 5)
+            let crt = Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 6)))
+            guard !id.isEmpty else { continue }
+            rows.append(ThreadRow(id: id, title: title, firstMsg: firstMsg, cwd: cwd, updatedAt: upd, createdAt: crt, source: src))
+        }
+
+        guard !rows.isEmpty else { return [] }
+
+        // Enrich latest turn status & last reply from thread_history_1.sqlite if present
+        let historyPath = home.appendingPathComponent(".codex/thread_history_1.sqlite").path
+        var histDB: OpaquePointer?
+        if FileManager.default.fileExists(atPath: historyPath) {
+            if sqlite3_open_v2(historyPath, &histDB, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK {
+                sqlite3_busy_timeout(histDB, 150)
+            } else {
+                if let histDB { sqlite3_close(histDB) }
+                histDB = nil
+            }
+        }
+        defer { if let histDB { sqlite3_close(histDB) } }
+
+        var sessions: [AgentSession] = []
+        for r in rows {
+            let cwdName = r.cwd.isEmpty ? "Codex" : URL(fileURLWithPath: r.cwd).lastPathComponent
+            let cleanTitle = cleanOneLine(r.title.isEmpty ? r.firstMsg : r.title)
+            let displayTitle = cleanTitle.isEmpty ? "\(cwdName) · Codex" : String(cleanTitle.prefix(34))
+            var promptPreview = cleanOneLine(r.firstMsg)
+            var currentAction = "Codex 会话"
+            var state: SessionActivityState = .idle
+            var pendingQ: String?
+            var eventToken = "cx-sql-\(Int(r.updatedAt.timeIntervalSince1970))"
+            var latestUpdated = r.updatedAt
+
+            if let histDB {
+                var turnStmt: OpaquePointer?
+                let tSql = """
+                SELECT turn_id, COALESCE(status, ''), COALESCE(completed_at, started_at, 0), rollout_ordinal
+                FROM thread_turns
+                WHERE thread_id = ?
+                ORDER BY rollout_ordinal DESC
+                LIMIT 1
+                """
+                if sqlite3_prepare_v2(histDB, tSql, -1, &turnStmt, nil) == SQLITE_OK, let turnStmt {
+                    sqlite3_bind_text(turnStmt, 1, r.id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                    if sqlite3_step(turnStmt) == SQLITE_ROW {
+                        let turnId = sqliteString(turnStmt, 0)
+                        let status = sqliteString(turnStmt, 1)
+                        let turnTs = sqlite3_column_int64(turnStmt, 2)
+                        let ord = sqlite3_column_int64(turnStmt, 3)
+                        if turnTs > 0 {
+                            latestUpdated = max(latestUpdated, Date(timeIntervalSince1970: Double(turnTs)))
+                        }
+
+                        var lastAgentText = ""
+                        var itemStmt: OpaquePointer?
+                        let iSql = """
+                        SELECT item_type, COALESCE(item_json, '')
+                        FROM thread_items
+                        WHERE thread_id = ? AND turn_id = ?
+                        ORDER BY rollout_ordinal DESC
+                        LIMIT 8
+                        """
+                        if sqlite3_prepare_v2(histDB, iSql, -1, &itemStmt, nil) == SQLITE_OK, let itemStmt {
+                            sqlite3_bind_text(itemStmt, 1, r.id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                            sqlite3_bind_text(itemStmt, 2, turnId, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                            while sqlite3_step(itemStmt) == SQLITE_ROW {
+                                let itype = sqliteString(itemStmt, 0)
+                                let rawJson = sqliteString(itemStmt, 1)
+                                guard let jData = rawJson.data(using: .utf8),
+                                      let jObj = try? JSONSerialization.jsonObject(with: jData) as? [String: Any] else { continue }
+
+                                if itype == "agentMessage", lastAgentText.isEmpty, let txt = jObj["text"] as? String {
+                                    lastAgentText = txt
+                                    let summary = cleanMarkdownSummary(txt)
+                                    if !summary.isEmpty && currentAction == "Codex 会话" {
+                                        currentAction = summary
+                                    }
+                                } else if itype == "commandExecution", currentAction == "Codex 会话", let cmd = jObj["command"] as? String {
+                                    currentAction = "执行 \(String(cleanOneLine(cmd).prefix(52)))"
+                                } else if itype == "userMessage", promptPreview.isEmpty,
+                                          let cArr = jObj["content"] as? [[String: Any]],
+                                          let txt = cArr.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String {
+                                    promptPreview = cleanOneLine(txt)
+                                }
+                            }
+                            sqlite3_finalize(itemStmt)
+                        }
+
+                        let age = now.timeIntervalSince(latestUpdated)
+                        switch status {
+                        case "inProgress":
+                            state = age < 300 ? .running : .idle
+                            eventToken = "cx-sql-run-\(ord)"
+                        case "completed":
+                            if let q = detectTrailingQuestion(in: lastAgentText), age < 6 * 3600 {
+                                state = .waitingApproval
+                                pendingQ = q
+                                eventToken = "cx-sql-wait-\(ord)"
+                            } else {
+                                state = .completed
+                                eventToken = "cx-sql-done-\(ord)"
+                            }
+                        case "failed":
+                            state = .error
+                            eventToken = "cx-sql-err-\(ord)"
+                        default:
+                            state = .idle
+                        }
+                    }
+                    sqlite3_finalize(turnStmt)
+                }
+            }
+
+            sessions.append(
+                AgentSession(
+                    id: "codex-\(r.id)",
+                    title: displayTitle,
+                    source: .codex,
+                    secondaryBadge: nil,
+                    promptPreview: promptPreview.isEmpty ? "" : "你: \(promptPreview)",
+                    currentAction: currentAction,
+                    pendingHumanPrompt: pendingQ,
+                    tasks: [],
+                    state: state,
+                    startedAt: r.createdAt,
+                    updatedAt: latestUpdated,
+                    jumpTargetApp: codexJumpApp(forSource: r.source),
+                    jumpWindowHint: cwdName,
+                    eventToken: eventToken
+                )
+            )
+        }
+        return sessions
+    }
+
+    private func codexJumpApp(forSource source: String) -> String {
+        let lower = source.lowercased()
+        if lower.contains("vscode") || lower.contains("cursor") {
+            return "Visual Studio Code"
+        }
+        if lower.contains("desktop") || lower.contains("app") {
+            if FileManager.default.fileExists(atPath: "/Applications/Codex.app") {
+                return "Codex"
+            }
+            return "ChatGPT"
+        }
+        return "iTerm2"
+    }
+
+    private func extractCodexThreadId(fromFilename name: String) -> String {
+        let stripped = name
+            .replacingOccurrences(of: ".jsonl.zst", with: "")
+            .replacingOccurrences(of: ".jsonl", with: "")
+        // rollout-2026-10-14T16-26-34-<uuid> -> grab UUID tail if present
+        if stripped.count > 36 {
+            let tail = String(stripped.suffix(36))
+            if tail.filter({ $0 == "-" }).count == 4 {
+                return tail
+            }
+        }
+        return stripped
+    }
+
+    // MARK: - 3. DeepSeek Harness (~/.dsh v0.2.x Desktop & CLI + Legacy ~/.deepseek)
+
+    private func scanDeepSeekHarness(now: Date) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let activeCutoff = now.addingTimeInterval(-24 * 3600)
+        var bySessionId: [String: AgentSession] = [:]
+
+        // Primary Path A: DeepSeek Harness 0.2.x (~/.dsh/sessions/*/*/session.v4.jsonl.zstd + projcache)
+        scanDshV4Sessions(home: home, now: now, activeCutoff: activeCutoff, into: &bySessionId)
+
+        // Primary Path B: Recent projcache JSONs that may not have a v4 log matched yet
+        scanDshProjCacheOnly(home: home, now: now, activeCutoff: activeCutoff, into: &bySessionId)
+
+        // Legacy Path C: Older ~/.deepseek/sessions/*.json & tasks/queue.json
+        scanLegacyDeepSeek(home: home, now: now, activeCutoff: activeCutoff, into: &bySessionId)
+
+        var results = Array(bySessionId.values)
+        results.sort { $0.updatedAt > $1.updatedAt }
+        let top = Array(results.prefix(4))
+        Task { @MainActor [weak self] in
+            self?.state?.updateDeepSeekSessions(top)
+        }
+    }
+
+    private func scanDshV4Sessions(
+        home: URL,
+        now: Date,
+        activeCutoff: Date,
+        into results: inout [String: AgentSession]
+    ) {
+        let sessionsRoot = home.appendingPathComponent(".dsh/sessions", isDirectory: true)
+        guard let workspaceDirs = try? FileManager.default.contentsOfDirectory(
+            at: sessionsRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        let projCacheDir = home.appendingPathComponent(".dsh/storages/session_projcache/sessions", isDirectory: true)
+
+        for wsDir in workspaceDirs {
+            guard let sessionDirs = try? FileManager.default.contentsOfDirectory(
+                at: wsDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+
+            for sDir in sessionDirs {
+                let v4File = sDir.appendingPathComponent("session.v4.jsonl.zstd")
+                guard let attrs = try? FileManager.default.attributesOfItem(atPath: v4File.path),
+                      let modDate = attrs[.modificationDate] as? Date,
+                      let size = attrs[.size] as? UInt64,
+                      modDate >= activeCutoff else { continue }
+
+                let sessionId = sDir.lastPathComponent
+                let cacheFile = projCacheDir.appendingPathComponent("\(sessionId).json")
+                let cacheMod = (try? FileManager.default.attributesOfItem(atPath: cacheFile.path)[.modificationDate] as? Date) ?? .distantPast
+                // Cache key combines both files so we re-parse on any update,
+                // while actual session updatedAt uses v4 modDate / true lastMessageTime (never startup projcache touch!).
+                let cacheKeyMod = max(modDate, cacheMod)
+                let combinedSize = size &+ ((try? FileManager.default.attributesOfItem(atPath: cacheFile.path)[.size] as? UInt64) ?? 0)
+                let key = v4File.path
+
+                let parsed: CachedFile
+                if let cached = deepseekCache[key], cached.modDate == cacheKeyMod && cached.size == combinedSize {
+                    parsed = cached
+                } else if let fresh = parseDshV4Session(
+                    sessionId: sessionId,
+                    v4File: v4File,
+                    v4ModDate: modDate,
+                    projCacheFile: cacheFile,
+                    cacheKeyMod: cacheKeyMod,
+                    combinedSize: combinedSize
+                ) {
+                    deepseekCache[key] = fresh
+                    parsed = fresh
+                } else {
+                    continue
+                }
+
+                var live = parsed.session
+                guard live.updatedAt >= activeCutoff else { continue }
+                let age = now.timeIntervalSince(live.updatedAt)
+                if let wp = parsed.waitingPrompt, age < 6 * 3600 {
+                    live.state = .waitingApproval
+                    live.pendingHumanPrompt = wp
+                    live.currentAction = "等待你确认：\(wp)"
+                    live.eventToken = "dsh-wait-\(parsed.eventSeq)"
+                } else if parsed.turnOpen && age < 180 {
+                    live.state = .running
+                    live.pendingHumanPrompt = nil
+                    live.eventToken = "dsh-run-\(parsed.eventSeq)"
+                } else if parsed.completedFlag {
+                    live.state = .completed
+                    live.pendingHumanPrompt = nil
+                    live.eventToken = "dsh-done-\(parsed.eventSeq)"
+                } else if age < 35 {
+                    live.state = .running
+                    live.pendingHumanPrompt = nil
+                    live.eventToken = "dsh-run-\(parsed.eventSeq)"
+                } else {
+                    live.state = .idle
+                    live.pendingHumanPrompt = nil
+                }
+                results[live.id] = live
+            }
+        }
+    }
+
+    private func parseDshV4Session(
+        sessionId: String,
+        v4File: URL,
+        v4ModDate: Date?,
+        projCacheFile: URL,
+        cacheKeyMod: Date,
+        combinedSize: UInt64
+    ) -> CachedFile? {
+        var title = ""
+        var cwd = ""
+        var createdAt = v4ModDate ?? cacheKeyMod
+        var trueUpdatedAt: Date? = v4ModDate
+        var lastPrompt = ""
+        var lastAction = "DeepSeek Harness 会话"
+        var lastAssistantText = ""
+        var waitingPrompt: String?
+        var tasks: [TaskStep] = []
+        var turnOpen = false
+        var completed = false
+        var lastSeq = 0
+
+        // 1. Read fast projcache metadata (title, active userQuestions, pending actionCards, todos, cwd)
+        if let pData = try? Data(contentsOf: projCacheFile),
+           let pObj = try? JSONSerialization.jsonObject(with: pData) as? [String: Any],
+           let record = pObj["record"] as? [String: Any] {
+            if let identity = record["identity"] as? [String: Any] {
+                if let c = identity["cwd"] as? String { cwd = c }
+                if let ms = identity["createdAt"] as? Double {
+                    createdAt = Date(timeIntervalSince1970: ms / 1000.0)
+                }
+            }
+            if let rows = record["rows"] as? [String: Any] {
+                // True activity timestamps from inside projcache (immune to app-startup file touch!)
+                if let lmt = ((rows["timeContext"] as? [String: Any])?["val"] as? [String: Any])?["lastMessageTime"] as? Double, lmt > 0 {
+                    let d = Date(timeIntervalSince1970: lmt / 1000.0)
+                    trueUpdatedAt = trueUpdatedAt.map { max($0, d) } ?? d
+                }
+                if let lpa = ((rows["sessionListMetadata"] as? [String: Any])?["val"] as? [String: Any])?["lastPromptAt"] as? Double, lpa > 0 {
+                    let d = Date(timeIntervalSince1970: lpa / 1000.0)
+                    trueUpdatedAt = trueUpdatedAt.map { max($0, d) } ?? d
+                }
+                if let tVal = (rows["title"] as? [String: Any])?["val"] as? String, !tVal.isEmpty {
+                    title = tVal
+                }
+                if let wdVal = (rows["workingDirectory"] as? [String: Any])?["val"] as? String, !wdVal.isEmpty {
+                    cwd = wdVal
+                }
+                if let tbRow = rows["turnBoundary"] as? [String: Any] {
+                    lastSeq = max(lastSeq, tbRow["seq"] as? Int ?? 0)
+                    if let tbVal = tbRow["val"] as? [String: Any] {
+                        let openSeq = tbVal["openTurnStartSeq"]
+                        turnOpen = (openSeq != nil && !(openSeq is NSNull))
+                        completed = !turnOpen && ((tbVal["lastTurn"] as? Int ?? 0) > 0)
+                    }
+                }
+                if let outlineVal = (rows["turnOutline"] as? [String: Any])?["val"] as? [String: Any],
+                   let turns = outlineVal["turns"] as? [[String: Any]],
+                   let lastTurn = turns.last {
+                    if let p = lastTurn["prompt"] as? String { lastPrompt = cleanOneLine(p) }
+                    if let r = lastTurn["response"] as? String {
+                        lastAssistantText = r
+                        let summary = cleanMarkdownSummary(r)
+                        if !summary.isEmpty { lastAction = summary }
+                    }
+                }
+                // Active human questions
+                if let uqVal = (rows["userQuestions"] as? [String: Any])?["val"] as? [String: Any],
+                   let qs = uqVal["questions"] as? [String: Any],
+                   let active = qs["active"] as? [[String: Any]],
+                   let firstQ = active.first {
+                    let qText = (firstQ["question"] as? String)
+                        ?? (firstQ["prompt"] as? String)
+                        ?? (firstQ["title"] as? String)
+                        ?? "DeepSeek Harness 正在等待你回答问题"
+                    waitingPrompt = cleanOneLine(qText)
+                }
+                // Pending action / approval cards
+                if waitingPrompt == nil,
+                   let acVal = (rows["actionCards"] as? [String: Any])?["val"] as? [String: Any],
+                   let pending = acVal["pendingStatus"] as? [String: Any],
+                   !pending.isEmpty {
+                    waitingPrompt = "DeepSeek Harness 有待你确认的操作卡片"
+                }
+                // Todos checklist
+                if let todosVal = (rows["todos"] as? [String: Any])?["val"] {
+                    tasks = parseDshTodos(todosVal)
+                }
+            }
+        }
+
+        // 2. Overlay LIVE streaming events from session.v4.jsonl.zstd (tracks in-flight turns immediately!)
+        if let decompressed = decompressZstd(path: v4File.path) {
+            let lines = decompressed.split(separator: "\n", omittingEmptySubsequences: true)
+            for line in lines.suffix(180) {
+                guard let ld = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: ld) as? [String: Any] else { continue }
+
+                let evType = obj["type"] as? String ?? ""
+                let seq = obj["seq"] as? Int ?? 0
+                if seq > lastSeq { lastSeq = seq }
+                let data = obj["data"] as? [String: Any] ?? [:]
+
+                switch evType {
+                case "session/title":
+                    if let t = data["title"] as? String, !t.isEmpty { title = t }
+
+                case "turn/start":
+                    turnOpen = true
+                    completed = false
+                    waitingPrompt = nil
+                    lastAction = "深度求索中..."
+
+                case "turn/end":
+                    turnOpen = false
+                    completed = true
+
+                case "user/message":
+                    // Ignore internal <system-reminder> injections
+                    let srcKind = (data["source"] as? [String: Any])?["kind"] as? String ?? ""
+                    if srcKind == "user" || srcKind.isEmpty {
+                        if let blocks = data["content"] as? [[String: Any]] {
+                            let texts = blocks.compactMap { $0["text"] as? String }
+                                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<system-reminder>") }
+                            if let first = texts.first {
+                                let clean = cleanOneLine(first)
+                                if !clean.isEmpty {
+                                    lastPrompt = clean
+                                    waitingPrompt = nil
+                                }
+                            }
+                        }
+                    }
+
+                case "tool/call":
+                    let toolName = data["name"] as? String ?? "tool"
+                    let desc = extractDshToolDescription(name: toolName, arguments: data["arguments"] as? String)
+                    lastAction = desc.isEmpty ? "调用 \(toolName)" : "\(toolName) · \(desc)"
+                    let lowerName = toolName.lowercased()
+                    if lowerName.contains("ask_user") || lowerName.contains("ask_question") || lowerName.contains("request_user") {
+                        waitingPrompt = desc.isEmpty ? "DeepSeek Harness 正在等待你的回复" : desc
+                    }
+
+                case "tool/result":
+                    if waitingPrompt != nil {
+                        waitingPrompt = nil
+                    }
+
+                case "assistant/message":
+                    if let msg = data["message"] as? [String: Any],
+                       let blocks = msg["content"] as? [[String: Any]] {
+                        let visible = blocks.compactMap { b -> String? in
+                            guard (b["type"] as? String) == "text" else { return nil }
+                            return b["text"] as? String
+                        }
+                        if !visible.isEmpty {
+                            let joined = visible.joined(separator: "\n")
+                            lastAssistantText = joined
+                            let summary = cleanMarkdownSummary(joined)
+                            if !summary.isEmpty { lastAction = summary }
+                        } else if turnOpen && lastAction == "DeepSeek Harness 会话" {
+                            lastAction = "深度思考中..."
+                        }
+                    }
+
+                default:
+                    break
+                }
+            }
+        }
+
+        // If turn finished with a direct question to the user, promote to waitingApproval
+        if completed && !turnOpen && waitingPrompt == nil,
+           let q = detectTrailingQuestion(in: lastAssistantText) {
+            waitingPrompt = q
+        }
+
+        let workspaceName = cwd.isEmpty ? "DeepSeek" : URL(fileURLWithPath: cwd).lastPathComponent
+        let displayTitle: String
+        if !title.isEmpty {
+            displayTitle = title
+        } else if !lastPrompt.isEmpty {
+            displayTitle = String(lastPrompt.prefix(34))
+        } else {
+            displayTitle = "DeepSeek · \(workspaceName)"
+        }
+
+        let jumpApp = FileManager.default.fileExists(atPath: "/Applications/DeepSeek Harness.app")
+            ? "DeepSeek Harness"
+            : "iTerm2"
+
+        let finalUpdatedAt = trueUpdatedAt ?? createdAt
+
+        let session = AgentSession(
+            id: "dsh-\(sessionId)",
+            title: displayTitle,
+            source: .deepseekHarness,
+            secondaryBadge: nil,
+            promptPreview: lastPrompt.isEmpty ? "" : "你: \(lastPrompt)",
+            currentAction: lastAction,
+            pendingHumanPrompt: waitingPrompt,
+            tasks: tasks,
+            state: .idle,
+            startedAt: createdAt,
+            updatedAt: finalUpdatedAt,
+            jumpTargetApp: jumpApp,
+            jumpWindowHint: workspaceName
+        )
+
+        return CachedFile(
+            modDate: cacheKeyMod,
+            size: combinedSize,
+            session: session,
+            waitingPrompt: waitingPrompt,
+            completedFlag: completed,
+            turnOpen: turnOpen,
+            eventSeq: "\(lastSeq)"
+        )
+    }
+
+    private func scanDshProjCacheOnly(
+        home: URL,
+        now: Date,
+        activeCutoff: Date,
+        into results: inout [String: AgentSession]
+    ) {
+        let projCacheDir = home.appendingPathComponent(".dsh/storages/session_projcache/sessions", isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: projCacheDir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        for file in files where file.pathExtension == "json" {
+            let sessionId = file.deletingPathExtension().lastPathComponent
+            if results["dsh-\(sessionId)"] != nil { continue }
+
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+                  let modDate = attrs[.modificationDate] as? Date,
+                  let size = attrs[.size] as? UInt64,
+                  modDate >= activeCutoff else { continue }
+
+            let key = "proj-\(file.path)"
+            let parsed: CachedFile
+            if let cached = deepseekCache[key], cached.modDate == modDate && cached.size == size {
+                parsed = cached
+            } else if let fresh = parseDshV4Session(
+                sessionId: sessionId,
+                v4File: URL(fileURLWithPath: "/nonexistent"),
+                v4ModDate: nil,
+                projCacheFile: file,
+                cacheKeyMod: modDate,
+                combinedSize: size
+            ) {
+                deepseekCache[key] = fresh
+                parsed = fresh
+            } else {
+                continue
+            }
+
+            var live = parsed.session
+            // Strictly require real message timestamp within 24h (ignores app-startup cache touch on old threads!)
+            guard live.updatedAt >= activeCutoff else { continue }
+            let age = now.timeIntervalSince(live.updatedAt)
+            if let wp = parsed.waitingPrompt, age < 6 * 3600 {
+                live.state = .waitingApproval
+                live.pendingHumanPrompt = wp
+                live.eventToken = "dsh-wait-\(parsed.eventSeq)"
+            } else if parsed.turnOpen && age < 180 {
+                live.state = .running
+                live.eventToken = "dsh-run-\(parsed.eventSeq)"
+            } else if parsed.completedFlag {
+                live.state = .completed
+                live.eventToken = "dsh-done-\(parsed.eventSeq)"
+            } else {
+                live.state = .idle
+            }
+            results[live.id] = live
+        }
+    }
+
+    private func scanLegacyDeepSeek(
+        home: URL,
+        now: Date,
+        activeCutoff: Date,
+        into results: inout [String: AgentSession]
+    ) {
+        let sessionsDir = home.appendingPathComponent(".deepseek/sessions", isDirectory: true)
+        if let files = try? FileManager.default.contentsOfDirectory(
+            at: sessionsDir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for file in files where file.pathExtension == "json" {
+                guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+                      let modDate = attrs[.modificationDate] as? Date,
+                      let size = attrs[.size] as? UInt64,
+                      modDate >= activeCutoff else { continue }
+
+                let key = file.path
+                let parsed: CachedFile
+                if let cached = deepseekCache[key], cached.modDate == modDate && cached.size == size {
+                    parsed = cached
+                } else if let fresh = parseLegacyDeepSeekSession(file: file, modDate: modDate, size: size) {
+                    deepseekCache[key] = fresh
+                    parsed = fresh
+                } else {
+                    continue
+                }
+
+                var live = parsed.session
+                let age = now.timeIntervalSince(modDate)
+                if let wp = parsed.waitingPrompt, age < 6 * 3600 {
+                    live.state = .waitingApproval
+                    live.pendingHumanPrompt = wp
+                    live.eventToken = "ds-wait-\(parsed.size)"
+                } else if parsed.completedFlag {
+                    live.state = .completed
+                    live.eventToken = "ds-done-\(parsed.size)"
+                } else if age < 35 {
+                    live.state = .running
+                    live.eventToken = "ds-run-\(parsed.size)"
+                } else {
+                    live.state = .idle
+                }
+                results[live.id] = live
+            }
+        }
+
+        // Legacy ~/.deepseek/tasks/queue.json
+        let queueFile = home.appendingPathComponent(".deepseek/tasks/queue.json")
+        if let qData = try? Data(contentsOf: queueFile),
+           let qObj = try? JSONSerialization.jsonObject(with: qData) as? [String: Any],
+           let queueArr = qObj["queue"] as? [[String: Any]], !queueArr.isEmpty {
+            let steps: [TaskStep] = queueArr.enumerated().map { idx, item in
+                let title = (item["title"] as? String) ?? (item["prompt"] as? String) ?? "Harness Task #\(idx + 1)"
+                let st = (item["status"] as? String) ?? "pending"
+                return TaskStep(id: "dsh-q-\(idx)", title: title, status: TaskStepStatus(rawStatus: st))
+            }
+            let running = steps.contains { $0.status == .inProgress }
+            results["deepseek-harness-queue"] = AgentSession(
+                id: "deepseek-harness-queue",
+                title: "DeepSeek Harness · 任务队列",
+                source: .deepseekHarness,
+                secondaryBadge: nil,
+                promptPreview: "后台任务队列（\(steps.count) 项）",
+                currentAction: running ? "正在执行队列任务..." : "任务队列等待中",
+                pendingHumanPrompt: nil,
+                tasks: steps,
+                state: running ? .running : .idle,
+                startedAt: now,
+                updatedAt: now,
+                jumpTargetApp: FileManager.default.fileExists(atPath: "/Applications/DeepSeek Harness.app") ? "DeepSeek Harness" : "iTerm2",
+                jumpWindowHint: "deepseek"
+            )
+        }
+    }
+
+    private func parseLegacyDeepSeekSession(file: URL, modDate: Date, size: UInt64) -> CachedFile? {
+        guard let data = try? Data(contentsOf: file),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+
+        let meta = obj["metadata"] as? [String: Any] ?? [:]
+        let id = (meta["id"] as? String) ?? file.deletingPathExtension().lastPathComponent
+        let rawTitle = (meta["title"] as? String) ?? ""
+        let workspace = (meta["workspace"] as? String) ?? ""
+        let workspaceName = workspace.isEmpty ? "DeepSeek" : URL(fileURLWithPath: workspace).lastPathComponent
+
+        let messages = obj["messages"] as? [[String: Any]] ?? []
+        var lastPrompt = ""
+        var lastAction = "DeepSeek Harness 会话"
+        var waitingPrompt: String?
+        var completed = false
+
+        for msg in messages.suffix(20) {
+            let role = msg["role"] as? String ?? ""
+            if role == "user" {
+                waitingPrompt = nil
+                completed = false
+                if let text = extractDeepSeekText(msg["content"]), !text.isEmpty {
+                    lastPrompt = text
+                }
+            } else if role == "assistant" {
+                if let toolCalls = msg["tool_calls"] as? [[String: Any]], let lastTC = toolCalls.last {
+                    let fn = (lastTC["function"] as? [String: Any])?["name"] as? String
+                        ?? (lastTC["name"] as? String) ?? "tool"
+                    lastAction = "调用 \(fn)"
+                    if fn.lowercased().contains("ask") || fn.lowercased().contains("confirm") {
+                        waitingPrompt = "DeepSeek Harness 等待你确认：\(fn)"
+                    }
+                } else if let text = extractDeepSeekText(msg["content"]), !text.isEmpty {
+                    completed = true
+                    lastAction = String(text.prefix(56))
+                }
+            } else if role == "tool" {
+                waitingPrompt = nil
+            }
+        }
+
+        let displayTitle = !rawTitle.isEmpty
+            ? rawTitle
+            : (!lastPrompt.isEmpty ? "\(workspaceName) · \(String(lastPrompt.prefix(24)))" : "DeepSeek · \(workspaceName)")
+
+        let session = AgentSession(
+            id: "dsh-legacy-\(id)",
+            title: displayTitle,
+            source: .deepseekHarness,
+            secondaryBadge: nil,
+            promptPreview: lastPrompt.isEmpty ? "" : "你: \(lastPrompt)",
+            currentAction: lastAction,
+            pendingHumanPrompt: waitingPrompt,
+            tasks: [],
+            state: .idle,
+            startedAt: modDate.addingTimeInterval(-120),
+            updatedAt: modDate,
+            jumpTargetApp: "iTerm2",
+            jumpWindowHint: "deepseek"
+        )
+        return CachedFile(modDate: modDate, size: size, session: session, waitingPrompt: waitingPrompt, completedFlag: completed, turnOpen: false, eventSeq: "\(size)")
+    }
+
+    private func parseDshTodos(_ val: Any) -> [TaskStep] {
+        var rawItems: [[String: Any]] = []
+        if let arr = val as? [[String: Any]] {
+            rawItems = arr
+        } else if let dict = val as? [String: Any] {
+            rawItems = (dict["items"] as? [[String: Any]]) ?? (dict["todos"] as? [[String: Any]]) ?? []
+        }
+        return rawItems.enumerated().compactMap { idx, item in
+            let title = (item["content"] as? String) ?? (item["title"] as? String) ?? (item["text"] as? String) ?? ""
+            guard !title.isEmpty else { return nil }
+            let status = (item["status"] as? String) ?? "pending"
+            return TaskStep(id: "dsh-todo-\(idx)-\(title.hashValue)", title: title, status: TaskStepStatus(rawStatus: status))
+        }
+    }
+
+    private func extractDshToolDescription(name: String, arguments: String?) -> String {
+        guard let arguments, let data = arguments.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return "" }
+        if let d = obj["description"] as? String, !d.isEmpty { return String(cleanOneLine(d).prefix(52)) }
+        if let q = obj["question"] as? String, !q.isEmpty { return String(cleanOneLine(q).prefix(72)) }
+        if let cmd = obj["command"] as? String, !cmd.isEmpty { return String(cleanOneLine(cmd).prefix(48)) }
+        if let path = obj["path"] as? String ?? obj["file_path"] as? String, !path.isEmpty {
+            return URL(fileURLWithPath: path).lastPathComponent
+        }
+        return ""
+    }
+
+    private func extractDeepSeekText(_ content: Any?) -> String? {
+        if let str = content as? String { return stripTurnMeta(str) }
+        if let blocks = content as? [[String: Any]] {
+            for block in blocks.reversed() {
+                if let text = block["text"] as? String {
+                    let clean = stripTurnMeta(text)
+                    if !clean.isEmpty { return clean }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func stripTurnMeta(_ raw: String) -> String {
+        var s = raw
+        while let start = s.range(of: "<turn_meta>"), let end = s.range(of: "</turn_meta>") {
+            s.removeSubrange(start.lowerBound..<end.upperBound)
+        }
+        return cleanOneLine(s)
+    }
+
+    // MARK: - 4. iTerm2 Active Coding Tabs
+
+    private func scanITermTabs(now: Date) {
+        guard WindowJumpService.shared.isITermRunning else {
+            Task { @MainActor [weak self] in
+                self?.state?.updateITermSessions([])
+            }
+            return
+        }
+
+        let scriptSource = """
+        tell application "iTerm2"
+            set outList to ""
+            repeat with w in windows
+                repeat with t in tabs of w
+                    try
+                        set s to current session of t
+                        set sName to name of s
+                        set sProc to (is processing of s) as string
+                        set outList to outList & sName & "|||" & sProc & linefeed
+                    end try
+                end repeat
+            end repeat
+            return outList
+        end tell
+        """
+
+        var errorDict: NSDictionary?
+        guard let script = NSAppleScript(source: scriptSource) else { return }
+        let desc = script.executeAndReturnError(&errorDict)
+        guard errorDict == nil, let raw = desc.stringValue else { return }
+
+        var sessions: [AgentSession] = []
+        let lines = raw.split(separator: "\n", omittingEmptySubsequences: true)
+        for (idx, line) in lines.prefix(4).enumerated() {
+            let parts = line.components(separatedBy: "|||")
+            let tabName = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !tabName.isEmpty else { continue }
+            let isProcessing = (parts.count > 1 && parts[1].lowercased() == "true")
+
+            let lower = tabName.lowercased()
+            let looksDevActive = isProcessing ||
+                lower.contains("claude") ||
+                lower.contains("codex") ||
+                lower.contains("deepseek") ||
+                lower.contains("dsh") ||
+                lower.contains("swift") ||
+                lower.contains("node") ||
+                lower.contains("python")
+
+            guard looksDevActive else { continue }
+
+            sessions.append(
+                AgentSession(
+                    id: "iterm-tab-\(idx)-\(tabName.hashValue)",
+                    title: tabName,
+                    source: .iTerm2,
+                    secondaryBadge: isProcessing ? "活跃" : nil,
+                    promptPreview: "iTerm2 活跃终端会话（点击跳转图标聚焦此 Tab）",
+                    currentAction: isProcessing ? "终端输出活跃中..." : "终端等待输入",
+                    pendingHumanPrompt: nil,
+                    tasks: [],
+                    state: isProcessing ? .running : .idle,
+                    startedAt: now,
+                    updatedAt: now.addingTimeInterval(isProcessing ? 0 : -600),
+                    jumpTargetApp: "iTerm2",
+                    jumpWindowHint: tabName
+                )
+            )
+        }
+
+        Task { @MainActor [weak self] in
+            self?.state?.updateITermSessions(sessions)
+        }
+    }
+
+    // MARK: - Shared Helpers
+
+    private func decompressZstd(path: String) -> String? {
+        guard let zstd = Self.zstdPath, FileManager.default.fileExists(atPath: path) else { return nil }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: zstd)
+        proc.arguments = ["-dc", "--quiet", path]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard !data.isEmpty else { return nil }
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return nil
+        }
+    }
+
+    private func sqliteString(_ stmt: OpaquePointer, _ col: Int32) -> String {
+        guard let ptr = sqlite3_column_text(stmt, col) else { return "" }
+        return String(cString: ptr)
+    }
+
+    private func cleanOneLine(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func cleanMarkdownSummary(_ raw: String) -> String {
+        for line in raw.split(separator: "\n", omittingEmptySubsequences: true) {
+            var s = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
+            while s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("-") || s.hasPrefix("*") {
+                s.removeFirst()
+                s = s.trimmingCharacters(in: .whitespaces)
+            }
+            s = s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+            s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !s.isEmpty { return String(s.prefix(72)) }
+        }
+        return ""
+    }
+
+    private func stripMarkdownLinks(_ raw: String) -> String {
+        var text = raw.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let regex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#) {
+            let range = NSRange(text.startIndex..., in: text)
+            text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func detectTrailingQuestion(in text: String) -> String? {
+        let lines = text
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map { line -> String in
+                var s = stripMarkdownLinks(String(line)).trimmingCharacters(in: .whitespacesAndNewlines)
+                while s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("-") || s.hasPrefix("*") {
+                    s.removeFirst()
+                    s = s.trimmingCharacters(in: .whitespaces)
+                }
+                return s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+            }
+            .filter { !$0.isEmpty && $0 != "---" && $0 != "***" && $0 != "___" && !$0.hasPrefix("```") }
+        guard let last = lines.last else { return nil }
+
+        if last.hasSuffix("？") || last.hasSuffix("?") {
+            return String(last.prefix(96))
+        }
+
+        let confirmationCues = [
+            "确认后", "告诉我", "是否", "你觉得", "你看看", "希望我", "可以吗", "要不要",
+            "选哪个", "哪几个", "回复", "同意", "继续吗", "需要我", "要我",
+            "confirm", "proceed", "let me know", "would you like", "should i", "which one", "do you want"
+        ]
+        let lower = last.lowercased()
+        guard confirmationCues.contains(where: { lower.contains($0) }) else {
+            return nil
+        }
+
+        var lastQIdx: String.Index?
+        var cursor = last.startIndex
+        while cursor < last.endIndex {
+            let ch = last[cursor]
+            if ch == "？" {
+                lastQIdx = cursor
+            } else if ch == "?" {
+                let next = last.index(after: cursor)
+                if next == last.endIndex || last[next].isWhitespace || "」』\"'）)".contains(last[next]) {
+                    lastQIdx = cursor
+                }
+            }
+            cursor = last.index(after: cursor)
+        }
+
+        guard let qIdx = lastQIdx else { return nil }
+        let prefixUpToQ = String(last[...qIdx])
+        var startIdx = prefixUpToQ.startIndex
+        for b in ["。", "！", "\n"] {
+            if let range = prefixUpToQ.range(of: b, options: .backwards), range.upperBound > startIdx {
+                startIdx = range.upperBound
+            }
+        }
+        let question = String(prefixUpToQ[startIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard question.count >= 4 else { return nil }
+        return String(question.prefix(96))
+    }
+}

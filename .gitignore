@@ -1,0 +1,25 @@
+# Swift Package Manager & build artifacts
+.build/
+.swiftpm/
+dist/
+Package.resolved
+
+# Xcode
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+
+# macOS clutter
+.DS_Store
+._*
+
+# Local-only promo media & personal assets
+promo/
+brand/avatars/
+brand/AppIcon_fullbleed_1024.png
+
+# Environment & scratch files
+.env
+*.local
+*.log
