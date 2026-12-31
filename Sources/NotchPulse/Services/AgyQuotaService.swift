@@ -7,7 +7,6 @@ final class AgyQuotaService {
     private var timer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "com.notchpulse.agy-quota", qos: .utility)
 
-    private var isFetching: Bool = false
     private var lastFetchAt: Date = .distantPast
 
     private let isoFrac: ISO8601DateFormatter = {
@@ -21,7 +20,7 @@ final class AgyQuotaService {
         return f
     }()
 
-    init(state: AppState) {
+    init(state: AppState?) {
         self.state = state
     }
 
@@ -44,62 +43,26 @@ final class AgyQuotaService {
     func refreshNow(force: Bool) {
         queue.async { [weak self] in
             guard let self else { return }
-            guard !self.isFetching else { return }
-            if !force && Date().timeIntervalSince(self.lastFetchAt) < 25 {
-                return
+            if !force && Date().timeIntervalSince(self.lastFetchAt) < 25 { return }
+            let agyPath = self.findAgyExecutable()
+            let enabled = DispatchQueue.main.sync {
+                guard let state = self.state, state.monitorAgyQuota else { return false }
+                state.isRefreshingQuota = agyPath != nil
+                return true
             }
-            guard let agyPath = self.findAgyExecutable() else { return }
-
-            self.isFetching = true
-            defer {
-                self.isFetching = false
-                self.lastFetchAt = Date()
+            guard enabled else { return }
+            let snapshot = agyPath.flatMap { path -> QuotaSnapshot? in
+                var env = ProcessInfo.processInfo.environment
+                let extraPath = "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+                env["PATH"] = extraPath + ":" + (env["PATH"] ?? "")
+                let data = MonitorProcess.output(path, arguments: ["usage", "--json"], environment: env, timeout: 20)
+                return data.flatMap(self.parseUsageJSON)
             }
-
-            Task { @MainActor [weak self] in
-                self?.state?.isRefreshingQuota = true
-            }
-            defer {
-                Task { @MainActor [weak self] in
-                    self?.state?.isRefreshingQuota = false
-                }
-            }
-
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: agyPath)
-            proc.arguments = ["usage", "--json"]
-            // Ensure standard PATH so agy finds any helper shims cleanly
-            var env = ProcessInfo.processInfo.environment
-            let home = NSHomeDirectory()
-            let extraPath = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-            env["PATH"] = extraPath + ":" + (env["PATH"] ?? "")
-            proc.environment = env
-
-            let outPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = FileHandle.nullDevice
-
-            do {
-                try proc.run()
-            } catch {
-                return
-            }
-
-            // Bounded wait (up to 20s) so slow network never wedges the worker queue
-            let deadline = Date().addingTimeInterval(20)
-            while proc.isRunning && Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.15)
-            }
-            if proc.isRunning {
-                proc.terminate()
-                return
-            }
-
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            guard let snapshot = self.parseUsageJSON(data) else { return }
-
-            Task { @MainActor [weak self] in
-                self?.state?.updateQuota(snapshot)
+            self.lastFetchAt = Date()
+            DispatchQueue.main.async { [weak self] in
+                guard let state = self?.state else { return }
+                state.isRefreshingQuota = false
+                if state.monitorAgyQuota { state.updateAgyQuota(snapshot) }
             }
         }
     }
@@ -115,7 +78,7 @@ final class AgyQuotaService {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    private func parseUsageJSON(_ data: Data) -> QuotaSnapshot? {
+    func parseUsageJSON(_ data: Data) -> QuotaSnapshot? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let command = root["command"] as? [String: Any],
               let cmdData = command["data"] as? [String: Any],
@@ -137,21 +100,24 @@ final class AgyQuotaService {
             for b in rawBuckets {
                 let id = b["id"] as? String ?? UUID().uuidString
                 let name = b["name"] as? String ?? ""
-                let window = (b["window"] as? String ?? "").lowercased()
-                let frac = (b["remaining_fraction"] as? Double)
-                    ?? Double(b["remaining_fraction"] as? Int ?? 1)
-                let clampedFrac = max(0.0, min(1.0, frac))
+                let rawWindow = (b["window"] as? String ?? "").lowercased()
+                let window = rawWindow == "7d" ? "weekly" : rawWindow
+                guard window == "5h" || window == "weekly",
+                      let value = b["remaining_fraction"] as? NSNumber,
+                      CFGetTypeID(value) != CFBooleanGetTypeID(),
+                      (0...1).contains(value.doubleValue) else { continue }
+                let fraction = value.doubleValue
 
                 let resetStr = b["reset_time"] as? String
                 let resetDate = resetStr.flatMap { parseDate($0) }
                 let validReset = resetDate.flatMap { $0.timeIntervalSince1970 > 1_000_000 ? $0 : nil }
-                let countdown = validReset.map { formatCountdown(until: $0, from: now) } ?? "满额"
+                let countdown = validReset.map { formatCountdown(until: $0, from: now) } ?? (fraction == 1 ? "满额" : "未知")
 
                 let detail = QuotaBucketDetail(
                     id: id,
                     name: name,
                     window: window,
-                    remainingFraction: clampedFrac,
+                    remainingFraction: fraction,
                     resetTime: validReset,
                     resetCountdown: countdown
                 )
@@ -171,26 +137,19 @@ final class AgyQuotaService {
             }
         }
 
-        guard let b5 = primary5h ?? parsedGroups.first?.buckets.first,
-              let bW = primaryWeekly ?? parsedGroups.first?.buckets.last else {
-            return nil
+        guard primary5h != nil || primaryWeekly != nil else { return nil }
+        func window(_ label: String, _ bucket: QuotaBucketDetail?) -> QuotaWindow {
+            QuotaWindow(
+                label: label,
+                percentUsed: bucket?.usedPercent,
+                percentRemaining: bucket?.remainingPercent,
+                displayValue: bucket.map { "\($0.remainingPercent)%" } ?? "--",
+                resetCountdown: bucket?.resetCountdown ?? ""
+            )
         }
-
         return QuotaSnapshot(
-            shortWindow: QuotaWindow(
-                label: "5h",
-                percentUsed: b5.usedPercent,
-                percentRemaining: b5.remainingPercent,
-                displayValue: "\(b5.remainingPercent)%",
-                resetCountdown: b5.resetCountdown
-            ),
-            longWindow: QuotaWindow(
-                label: "7d",
-                percentUsed: bW.usedPercent,
-                percentRemaining: bW.remainingPercent,
-                displayValue: "\(bW.remainingPercent)%",
-                resetCountdown: bW.resetCountdown
-            ),
+            shortWindow: window("5h", primary5h),
+            longWindow: window("7d", primaryWeekly),
             groups: parsedGroups,
             provider: .antigravity,
             sourceLabel: "Antigravity 官方额度",

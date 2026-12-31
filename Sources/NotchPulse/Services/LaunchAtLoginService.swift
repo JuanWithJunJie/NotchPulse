@@ -33,7 +33,7 @@ final class LaunchAtLoginService {
         do {
             if enable {
                 try SMAppService.mainApp.register()
-                return (true, "已开启登录时自动启动")
+                return (isEnabled, statusDescription)
             } else {
                 try SMAppService.mainApp.unregister()
                 return (true, "已关闭登录时自动启动")

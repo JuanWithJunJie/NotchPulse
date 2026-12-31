@@ -1,6 +1,26 @@
 import SwiftUI
 
-/// Inline Antigravity-style Usage detail panel opened by clicking the top-left quota readout.
+extension QuotaWindow {
+    func readout(remaining: Bool, includeMode: Bool = false) -> String {
+        guard let value = remaining ? percentRemaining : percentUsed else { return displayValue }
+        let mode = remaining ? "剩余 " : "已用 "
+        return (includeMode ? mode : "") + "\(value)%"
+    }
+
+    func summary(remaining: Bool) -> String {
+        let value = readout(remaining: remaining, includeMode: true)
+        return "\(label) \(value)" + (resetCountdown.isEmpty ? "" : "（\(resetCountdown)）")
+    }
+}
+
+extension QuotaBucketDetail {
+    var resetLabel: String {
+        guard resetTime != nil else { return remainingFraction == 1 ? "满额" : "重置时间未知" }
+        return resetCountdown == "即将重置" ? resetCountdown : "\(resetCountdown) 后重置"
+    }
+}
+
+/// Inline quota and usage details for official, custom and local sources.
 struct UsageDetailView: View {
     @EnvironmentObject var state: AppState
 
@@ -16,17 +36,20 @@ struct UsageDetailView: View {
 
                 Spacer()
 
-                // Toggle between Remaining % (matches Antigravity View Usage) and Used %
-                HStack(spacing: 2) {
-                    modeChip("剩余%", active: state.showQuotaRemaining) {
-                        state.showQuotaRemaining = true
+                if !state.quota.groups.isEmpty || state.quota.shortWindow.percentRemaining != nil ||
+                    state.quota.longWindow.percentRemaining != nil {
+                    // Toggle between Remaining % (matches Antigravity View Usage) and Used %
+                    HStack(spacing: 2) {
+                        modeChip("剩余%", active: state.showQuotaRemaining) {
+                            state.showQuotaRemaining = true
+                        }
+                        modeChip("已用%", active: !state.showQuotaRemaining) {
+                            state.showQuotaRemaining = false
+                        }
                     }
-                    modeChip("已用%", active: !state.showQuotaRemaining) {
-                        state.showQuotaRemaining = false
-                    }
+                    .padding(2)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.06)))
                 }
-                .padding(2)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.06)))
 
                 Button {
                     if state.soundEnabled { SoundService.shared.playClick() }
@@ -39,19 +62,30 @@ struct UsageDetailView: View {
                         .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.08)))
                 }
                 .buttonStyle(.plain)
-                .help("立即同步官方额度 (agy usage)")
+                .disabled(!state.monitorAgyQuota || state.isRefreshingQuota)
+                .accessibilityLabel("同步官方额度")
+                .help(state.monitorAgyQuota ? "立即同步官方额度 (agy usage)" : "请在设置的监听源中开启官方额度")
             }
 
             Divider().background(Color.white.opacity(0.09))
 
             if state.quota.groups.isEmpty {
                 HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("正在通过 agy usage 拉取官方实时额度...")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.white.opacity(0.6))
+                    if state.isRefreshingQuota && state.monitorAgyQuota {
+                        ProgressView().controlSize(.small)
+                        Text("正在通过 agy usage 获取官方额度…")
+                    } else if state.quota == .initial {
+                        Text(state.monitorAgyQuota
+                             ? "暂无可用额度，请检查 agy 是否已安装并登录。"
+                             : "官方额度同步已关闭，可在设置的监听源中开启。")
+                    } else {
+                        Text(state.quota.shortWindow.summary(remaining: state.showQuotaRemaining))
+                        Spacer()
+                        Text(state.quota.longWindow.summary(remaining: state.showQuotaRemaining))
+                    }
                 }
+                .font(.system(size: 11.5))
+                .foregroundColor(.white.opacity(0.78))
                 .padding(.vertical, 6)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
@@ -100,7 +134,7 @@ struct UsageDetailView: View {
                     .font(.system(size: 12.5, weight: .bold, design: .rounded))
                     .foregroundColor(color)
 
-                Text(bucket.resetTime == nil ? "满额未使用" : "\(bucket.resetCountdown) 后重置")
+                Text(bucket.resetLabel)
                     .font(.system(size: 9.8, design: .monospaced))
                     .foregroundColor(.white.opacity(0.42))
             }
@@ -111,7 +145,7 @@ struct UsageDetailView: View {
                 Circle()
                     .stroke(Color.white.opacity(0.12), lineWidth: 3)
                 Circle()
-                    .trim(from: 0, to: CGFloat(max(0.02, min(1.0, ringFraction))))
+                    .trim(from: 0, to: CGFloat(max(0, min(1.0, ringFraction))))
                     .stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }

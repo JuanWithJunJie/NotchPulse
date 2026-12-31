@@ -17,16 +17,6 @@ struct TopBarView: View {
         return Color(red: 0.36, green: 0.84, blue: 0.68)
     }
 
-    private func formattedValue(_ window: QuotaWindow) -> String {
-        if state.showQuotaRemaining, let remain = window.percentRemaining {
-            return "\(remain)%"
-        }
-        if !state.showQuotaRemaining, let used = window.percentUsed {
-            return "\(used)%"
-        }
-        return window.displayValue
-    }
-
     private var deadZoneWidth: CGFloat {
         state.hasHardwareNotch ? (state.hardwareNotchWidth + 24) : 12
     }
@@ -36,10 +26,9 @@ struct TopBarView: View {
     }
 
     private var quotaTooltip: String {
-        let s = state.quota.shortWindow
-        let l = state.quota.longWindow
-        let mode = state.showQuotaRemaining ? "剩余" : "已用"
-        return "\(state.quota.sourceLabel)（点击查看详情）· 5h \(mode) \(formattedValue(s))（\(s.resetCountdown)） · 7d \(mode) \(formattedValue(l))（\(l.resetCountdown)）"
+        let windows = [state.quota.shortWindow, state.quota.longWindow]
+        let summaries = windows.map { $0.summary(remaining: state.showQuotaRemaining) }
+        return ([state.quota.sourceLabel] + summaries).joined(separator: " · ")
     }
 
     var body: some View {
@@ -51,7 +40,9 @@ struct TopBarView: View {
                     state.showUsageDetail.toggle()
                     if state.showUsageDetail {
                         state.showSettings = false
-                        state.onRequestQuotaRefresh?()
+                        if state.monitorAgyQuota && !state.isRefreshingQuota {
+                            state.onRequestQuotaRefresh?()
+                        }
                     }
                 }
             } label: {
@@ -77,6 +68,8 @@ struct TopBarView: View {
             .buttonStyle(.plain)
             .padding(.leading, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .lineLimit(1)
+            .accessibilityLabel(quotaTooltip)
             .help(quotaTooltip)
 
             // CENTER DEAD-ZONE: physical camera notch exclusion area
@@ -141,7 +134,7 @@ struct TopBarView: View {
                 .font(.system(size: 10.8, weight: .semibold, design: .rounded))
                 .foregroundColor(.white.opacity(0.84))
 
-            Text(formattedValue(window))
+            Text(window.readout(remaining: state.showQuotaRemaining))
                 .font(.system(size: 11, weight: .bold, design: .rounded))
                 .foregroundColor(quotaColor(window))
 
@@ -179,6 +172,7 @@ struct TopBarView: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(helpText)
         .help(helpText)
     }
 }

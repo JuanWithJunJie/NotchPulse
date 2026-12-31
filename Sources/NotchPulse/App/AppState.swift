@@ -7,6 +7,7 @@ private enum PrefKey {
     static let soundTheme = "np.soundTheme"
     static let showQuotaRemaining = "np.showQuotaRemaining"
     static let monitorAntigravity = "np.monitorAntigravity"
+    static let monitorAgyQuota = "np.monitorAgyQuota"
     static let monitorClaudeLocal = "np.monitorClaudeLocal"
     static let monitorCodexLocal = "np.monitorCodexLocal"
     static let monitorDeepSeek = "np.monitorDeepSeek"
@@ -15,8 +16,6 @@ private enum PrefKey {
     static let hoverExpandDelayMs = "np.hoverExpandDelayMs"
     static let hoverCollapseDelayMs = "np.hoverCollapseDelayMs"
     static let serverPort = "np.serverPort"
-    static let budgetTokens5hM = "np.budgetTokens5hM"
-    static let budgetTokens7dM = "np.budgetTokens7dM"
 }
 
 @MainActor
@@ -33,70 +32,96 @@ final class AppState: ObservableObject {
 
     // Persisted Preferences
     @Published var soundEnabled: Bool {
-        didSet { UserDefaults.standard.set(soundEnabled, forKey: PrefKey.soundEnabled) }
+        didSet { defaults.set(soundEnabled, forKey: PrefKey.soundEnabled) }
     }
     @Published var soundVolume: Double {
         didSet {
-            UserDefaults.standard.set(soundVolume, forKey: PrefKey.soundVolume)
+            defaults.set(soundVolume, forKey: PrefKey.soundVolume)
             SoundService.shared.volume = Float(soundVolume)
         }
     }
     @Published var soundTheme: SoundTheme {
         didSet {
-            UserDefaults.standard.set(soundTheme.rawValue, forKey: PrefKey.soundTheme)
+            defaults.set(soundTheme.rawValue, forKey: PrefKey.soundTheme)
             SoundService.shared.theme = soundTheme
         }
     }
     @Published var showQuotaRemaining: Bool {
-        didSet { UserDefaults.standard.set(showQuotaRemaining, forKey: PrefKey.showQuotaRemaining) }
+        didSet { defaults.set(showQuotaRemaining, forKey: PrefKey.showQuotaRemaining) }
     }
     @Published var monitorAntigravity: Bool {
         didSet {
-            UserDefaults.standard.set(monitorAntigravity, forKey: PrefKey.monitorAntigravity)
+            defaults.set(monitorAntigravity, forKey: PrefKey.monitorAntigravity)
+            if !monitorAntigravity {
+                liveAntigravitySessions.removeAll()
+                lastScan[.antigravity] = nil
+                localQuota = nil
+                refreshDisplayedQuota()
+            }
             rebuildSessionList()
+        }
+    }
+    @Published var monitorAgyQuota: Bool {
+        didSet {
+            defaults.set(monitorAgyQuota, forKey: PrefKey.monitorAgyQuota)
+            if monitorAgyQuota {
+                onRequestQuotaRefresh?()
+            } else {
+                officialQuota = nil
+                refreshDisplayedQuota()
+            }
         }
     }
     @Published var monitorClaudeLocal: Bool {
         didSet {
-            UserDefaults.standard.set(monitorClaudeLocal, forKey: PrefKey.monitorClaudeLocal)
+            defaults.set(monitorClaudeLocal, forKey: PrefKey.monitorClaudeLocal)
+            if !monitorClaudeLocal {
+                liveClaudeSessions.removeAll()
+                lastScan[.claudeCode] = nil
+            }
             rebuildSessionList()
         }
     }
     @Published var monitorCodexLocal: Bool {
         didSet {
-            UserDefaults.standard.set(monitorCodexLocal, forKey: PrefKey.monitorCodexLocal)
+            defaults.set(monitorCodexLocal, forKey: PrefKey.monitorCodexLocal)
+            if !monitorCodexLocal {
+                liveCodexSessions.removeAll()
+                lastScan[.codex] = nil
+            }
             rebuildSessionList()
         }
     }
     @Published var monitorDeepSeek: Bool {
         didSet {
-            UserDefaults.standard.set(monitorDeepSeek, forKey: PrefKey.monitorDeepSeek)
+            defaults.set(monitorDeepSeek, forKey: PrefKey.monitorDeepSeek)
+            if !monitorDeepSeek {
+                liveDeepSeekSessions.removeAll()
+                lastScan[.deepseekHarness] = nil
+            }
             rebuildSessionList()
         }
     }
     @Published var monitorITerm2: Bool {
         didSet {
-            UserDefaults.standard.set(monitorITerm2, forKey: PrefKey.monitorITerm2)
+            defaults.set(monitorITerm2, forKey: PrefKey.monitorITerm2)
+            if !monitorITerm2 {
+                liveITermSessions.removeAll()
+            }
             rebuildSessionList()
         }
     }
     @Published var autoPeekOnEvents: Bool {
-        didSet { UserDefaults.standard.set(autoPeekOnEvents, forKey: PrefKey.autoPeekOnEvents) }
+        didSet { defaults.set(autoPeekOnEvents, forKey: PrefKey.autoPeekOnEvents) }
     }
     @Published var hoverExpandDelayMs: Double {
-        didSet { UserDefaults.standard.set(hoverExpandDelayMs, forKey: PrefKey.hoverExpandDelayMs) }
+        didSet { defaults.set(hoverExpandDelayMs, forKey: PrefKey.hoverExpandDelayMs) }
     }
     @Published var hoverCollapseDelayMs: Double {
-        didSet { UserDefaults.standard.set(hoverCollapseDelayMs, forKey: PrefKey.hoverCollapseDelayMs) }
-    }
-    @Published var budgetTokens5hM: Double {
-        didSet { UserDefaults.standard.set(budgetTokens5hM, forKey: PrefKey.budgetTokens5hM) }
-    }
-    @Published var budgetTokens7dM: Double {
-        didSet { UserDefaults.standard.set(budgetTokens7dM, forKey: PrefKey.budgetTokens7dM) }
+        didSet { defaults.set(hoverCollapseDelayMs, forKey: PrefKey.hoverCollapseDelayMs) }
     }
     @Published var serverPort: UInt16 {
-        didSet { UserDefaults.standard.set(Int(serverPort), forKey: PrefKey.serverPort) }
+        didSet { defaults.set(Int(serverPort), forKey: PrefKey.serverPort) }
     }
     @Published var launchAtLogin: Bool = false
 
@@ -108,8 +133,8 @@ final class AppState: ObservableObject {
     // Live runtime state (default selectedSessionId = "" so rows start compact)
     @Published var sessions: [AgentSession] = []
     @Published var selectedSessionId: String? = ""
-    @Published var pendingApprovals: [PendingApproval] = []
-    @Published var selectedApprovalIndex: Int = 0
+    @Published private(set) var pendingApprovals: [PendingApproval] = []
+    @Published private(set) var selectedApprovalIndex: Int = 0
     @Published var quota: QuotaSnapshot = .initial
     @Published var serverRunning: Bool = false
     @Published var lastToastMessage: String?
@@ -131,22 +156,30 @@ final class AppState: ObservableObject {
     private var liveITermSessions: [AgentSession] = []
     private var webhookSessions: [String: AgentSession] = [:]
 
-    private var seenSources: Set<String> = []
-    private var previousStates: [String: SessionActivityState] = [:]
-    private var previousEventTokens: [String: String] = [:]
-    private var previousDoneCounts: [String: Int] = [:]
+    private struct Signal {
+        let state: SessionActivityState
+        let token: String?
+        let done: Int
+        let observedAt: Date
+    }
+    private var lastScan: [AgentSource: [String: Signal]] = [:]
+    private var localQuota: QuotaSnapshot?
+    private var officialQuota: QuotaSnapshot?
+    private var customQuota: QuotaSnapshot?
+    private let defaults: UserDefaults
 
     private var toastTask: Task<Void, Never>?
     private var peekClearTask: Task<Void, Never>?
 
-    init() {
-        let defaults = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         defaults.register(defaults: [
             PrefKey.soundEnabled: true,
             PrefKey.soundVolume: 0.82,
             PrefKey.soundTheme: SoundTheme.retroArcade.rawValue,
             PrefKey.showQuotaRemaining: true,
             PrefKey.monitorAntigravity: true,
+            PrefKey.monitorAgyQuota: true,
             PrefKey.monitorClaudeLocal: true,
             PrefKey.monitorCodexLocal: true,
             PrefKey.monitorDeepSeek: true,
@@ -154,14 +187,12 @@ final class AppState: ObservableObject {
             PrefKey.autoPeekOnEvents: true,
             PrefKey.hoverExpandDelayMs: 65.0,
             PrefKey.hoverCollapseDelayMs: 220.0,
-            PrefKey.serverPort: 17890,
-            PrefKey.budgetTokens5hM: 2.0,
-            PrefKey.budgetTokens7dM: 15.0
+            PrefKey.serverPort: 17890
         ])
 
         self.soundEnabled = defaults.bool(forKey: PrefKey.soundEnabled)
         let savedVol = defaults.double(forKey: PrefKey.soundVolume)
-        let initialVol = savedVol > 0 ? savedVol : 0.78
+        let initialVol = min(1, max(0, savedVol))
         self.soundVolume = initialVol
         SoundService.shared.volume = Float(initialVol)
 
@@ -171,6 +202,7 @@ final class AppState: ObservableObject {
         SoundService.shared.theme = initialTheme
         self.showQuotaRemaining = defaults.bool(forKey: PrefKey.showQuotaRemaining)
 
+        self.monitorAgyQuota = defaults.bool(forKey: PrefKey.monitorAgyQuota)
         self.monitorAntigravity = defaults.bool(forKey: PrefKey.monitorAntigravity)
         self.monitorClaudeLocal = defaults.bool(forKey: PrefKey.monitorClaudeLocal)
         self.monitorCodexLocal = defaults.bool(forKey: PrefKey.monitorCodexLocal)
@@ -179,10 +211,8 @@ final class AppState: ObservableObject {
         self.autoPeekOnEvents = defaults.bool(forKey: PrefKey.autoPeekOnEvents)
         self.hoverExpandDelayMs = defaults.double(forKey: PrefKey.hoverExpandDelayMs)
         self.hoverCollapseDelayMs = defaults.double(forKey: PrefKey.hoverCollapseDelayMs)
-        self.budgetTokens5hM = max(0.5, defaults.double(forKey: PrefKey.budgetTokens5hM))
-        self.budgetTokens7dM = max(1.0, defaults.double(forKey: PrefKey.budgetTokens7dM))
         let savedPort = defaults.integer(forKey: PrefKey.serverPort)
-        self.serverPort = UInt16(clamping: savedPort > 1024 ? savedPort : 17890)
+        self.serverPort = (1025...65535).contains(savedPort) ? UInt16(savedPort) : 17890
         self.launchAtLogin = LaunchAtLoginService.shared.isEnabled
     }
 
@@ -216,10 +246,10 @@ final class AppState: ObservableObject {
         return false
     }
 
-    var hasActiveWork: Bool {
-        sessions.contains { $0.state == .running || $0.state == .waitingApproval }
-            || !pendingApprovals.isEmpty
-            || hasRecentlyCompleted
+    private func hasClaudeHook(_ session: AgentSession) -> Bool {
+        guard session.id.hasPrefix("cc-local-") else { return false }
+        let raw = String(session.id.dropFirst("cc-local-".count))
+        return webhookSessions["claude-" + raw] != nil
     }
 
     func rebuildSessionList() {
@@ -229,16 +259,7 @@ final class AppState: ObservableObject {
             combined.append(contentsOf: liveAntigravitySessions)
         }
         if monitorClaudeLocal {
-            let webhookClaudeRawIds = Set(
-                webhookSessions.keys
-                    .filter { $0.hasPrefix("claude-") }
-                    .map { String($0.dropFirst("claude-".count)) }
-            )
-            let dedupedClaude = liveClaudeSessions.filter { s in
-                let rawId = s.id.hasPrefix("cc-local-") ? String(s.id.dropFirst("cc-local-".count)) : s.id
-                return !webhookClaudeRawIds.contains(rawId)
-            }
-            combined.append(contentsOf: dedupedClaude)
+            combined.append(contentsOf: liveClaudeSessions.filter { !hasClaudeHook($0) })
         }
         if monitorCodexLocal {
             combined.append(contentsOf: liveCodexSessions)
@@ -250,79 +271,64 @@ final class AppState: ObservableObject {
             combined.append(contentsOf: liveITermSessions)
         }
 
-        combined.sort { lhs, rhs in
-            let lScore = priorityScore(lhs.state)
-            let rScore = priorityScore(rhs.state)
-            if lScore != rScore { return lScore > rScore }
-            return lhs.updatedAt > rhs.updatedAt
-        }
-
-        sessions = combined
+        combined.sort { $0.precedes($1) }
+        if combined != sessions { sessions = combined }
         if let sel = selectedSessionId, !sel.isEmpty, !sessions.contains(where: { $0.id == sel }) {
             selectedSessionId = ""
         }
     }
 
-    private func priorityScore(_ state: SessionActivityState) -> Int {
-        switch state {
-        case .waitingApproval: return 4
-        case .running: return 3
-        case .idle: return 2
-        case .completed: return 1
-        case .error: return 1
-        }
-    }
-
     // MARK: - Source Updates & Automatic 10s Event Notification
 
-    private func processTransitions(sourceKey: String, updated: [AgentSession]) {
-        let isFirstScan = !seenSources.contains(sourceKey)
-        seenSources.insert(sourceKey)
-
-        var triggerSession: AgentSession?
-        var triggerKind: SessionActivityState?
-
+    private func processTransitions(sourceKey: AgentSource, updated: [AgentSession]) {
+        // Keep recent signals across transient empty scans or changes in the ranked slice.
+        // Disabling a source drops its history so the first scan after re-enabling is silent.
+        let now = Date()
+        let previous = lastScan[sourceKey]?.filter { now.timeIntervalSince($0.value.observedAt) < 120 }
+        var current = previous ?? [:]
+        var target: AgentSession?
+        var stepDone = false
         for session in updated {
-            let prev = previousStates[session.id]
-            let prevToken = previousEventTokens[session.id]
-            let prevDone = previousDoneCounts[session.id] ?? 0
-            previousStates[session.id] = session.state
-            if let tok = session.eventToken {
-                previousEventTokens[session.id] = tok
+            let signal = Signal(state: session.state, token: session.eventToken, done: session.doneCount, observedAt: now)
+            current[session.id] = signal
+            guard let previous else { continue }
+            let prior = previous[session.id]
+            let age = now.timeIntervalSince(session.updatedAt)
+            // A disappearing prompt or an old thread entering the visible slice isn't a new event.
+            guard age >= -5, age < (prior == nil ? 20 : 120) else { continue }
+            let newToken = signal.token != nil && signal.token != prior?.token
+            switch signal.state {
+            case .waitingApproval where prior?.state != .waitingApproval || newToken:
+                break
+            case .completed where prior == nil || prior?.state == .running ||
+                    prior?.state == .waitingApproval || (newToken && prior?.token != nil):
+                break
+            case .running:
+                if let prior, signal.done > prior.done { stepDone = true }
+                continue
+            default:
+                continue
             }
-            previousDoneCounts[session.id] = session.doneCount
-
-            guard !isFirstScan else { continue }
-
-            let tokenChanged = (session.eventToken != nil && session.eventToken != prevToken)
-            let isBrandNewRecent = (prev == nil && Date().timeIntervalSince(session.updatedAt) < 20)
-
-            // 1. Entered "waiting for human" OR new question/approval eventToken -> sound + 10s expand!
-            if session.state == .waitingApproval && (prev != .waitingApproval || tokenChanged) {
-                triggerSession = session
-                triggerKind = .waitingApproval
+            if let target {
+                if target.state.displayPriority > signal.state.displayPriority { continue }
+                if target.state == signal.state && target.updatedAt >= session.updatedAt { continue }
             }
-            // 2. Entered "completed" OR new completed turn eventToken -> sound + 10s expand!
-            else if session.state == .completed && (prev == .running || prev == .waitingApproval || (tokenChanged && prevToken != nil) || isBrandNewRecent) {
-                if triggerKind != .waitingApproval {
-                    triggerSession = session
-                    triggerKind = .completed
-                }
-            }
-            // 3. Individual task step finished while running -> subtle step-done chime
-            else if session.doneCount > prevDone && prev != nil {
-                if soundEnabled { SoundService.shared.playStepDone() }
-            }
+            target = session
         }
-
-        if let target = triggerSession, let kind = triggerKind {
-            notifySessionEvent(session: target, kind: kind)
+        lastScan[sourceKey] = current
+        if let target {
+            notifySessionEvent(session: target, kind: target.state)
+        } else if stepDone && soundEnabled {
+            SoundService.shared.playStepDone()
         }
     }
 
     func notifySessionEvent(session: AgentSession, kind: SessionActivityState, duration: TimeInterval = 10.0) {
-        selectedSessionId = session.id
-        expandAllTasks = false
+        let preserveQuestion = kind == .completed && activeSession?.state == .waitingApproval
+        if activeApproval == nil && autoPeekOnEvents && !preserveQuestion {
+            selectedSessionId = session.id
+            expandAllTasks = false
+        }
         lastTransitionLog = "\(kind.rawValue)@\(session.title.prefix(20))[\(session.eventToken ?? "-")]"
 
         if kind == .waitingApproval {
@@ -344,7 +350,7 @@ final class AppState: ObservableObject {
                 }
             }
             if soundEnabled { SoundService.shared.playTaskCompleted() }
-            if session.source == .antigravity {
+            if monitorAgyQuota && session.source == .antigravity {
                 onRequestQuotaDebouncedRefresh?()
             }
             triggerAutoExpand(
@@ -357,91 +363,126 @@ final class AppState: ObservableObject {
     }
 
     func updateAntigravitySessions(_ newSessions: [AgentSession], computedQuota: QuotaSnapshot?) {
+        guard monitorAntigravity else { return }
         liveAntigravitySessions = newSessions
-        if let q = computedQuota {
-            quota = q
+        // lastUpdated advances every poll even if both displayed windows are unchanged.
+        if localQuota?.shortWindow != computedQuota?.shortWindow || localQuota?.longWindow != computedQuota?.longWindow {
+            localQuota = computedQuota
+            refreshDisplayedQuota()
         }
         rebuildSessionList()
-        processTransitions(sourceKey: "antigravity", updated: newSessions)
+        processTransitions(sourceKey: .antigravity, updated: newSessions)
     }
 
     func updateClaudeLocalSessions(_ newSessions: [AgentSession]) {
+        guard monitorClaudeLocal else { return }
         liveClaudeSessions = newSessions
         rebuildSessionList()
-        processTransitions(sourceKey: "claude", updated: newSessions)
+        processTransitions(sourceKey: .claudeCode, updated: newSessions.filter { !hasClaudeHook($0) })
     }
 
     func updateCodexLocalSessions(_ newSessions: [AgentSession]) {
+        guard monitorCodexLocal else { return }
         liveCodexSessions = newSessions
         rebuildSessionList()
-        processTransitions(sourceKey: "codex", updated: newSessions)
+        processTransitions(sourceKey: .codex, updated: newSessions)
     }
 
     func updateDeepSeekSessions(_ newSessions: [AgentSession]) {
+        guard monitorDeepSeek else { return }
         liveDeepSeekSessions = newSessions
         rebuildSessionList()
-        processTransitions(sourceKey: "deepseek", updated: newSessions)
+        processTransitions(sourceKey: .deepseekHarness, updated: newSessions)
     }
 
     func updateITermSessions(_ newSessions: [AgentSession]) {
+        guard monitorITerm2 else { return }
         liveITermSessions = newSessions
         rebuildSessionList()
     }
 
-    func upsertWebhookSession(_ session: AgentSession) {
-        let prev = webhookSessions[session.id]?.state
+    func upsertWebhookSession(_ value: AgentSession, notify: Bool = true) {
+        var session = value
+        let previous = webhookSessions[session.id]
+        session.startedAt = previous?.startedAt ?? session.startedAt
+        switch session.state {
+        case .completed, .error, .idle:
+            session.pendingHumanPrompt = nil
+            for approval in pendingApprovals where approval.sessionId == session.id {
+                removeApproval(id: approval.id, decision: .deny)
+            }
+        case .running, .waitingApproval:
+            if let pending = pendingApprovals.first(where: { $0.sessionId == session.id }) {
+                session.state = .waitingApproval
+                session.pendingHumanPrompt = pending.detail
+            }
+        }
         webhookSessions[session.id] = session
+        // Avoid unbounded growth in a long-lived menu-bar process. Never evict pending decisions.
+        if webhookSessions.count > 100 {
+            let pinned = Set(pendingApprovals.map(\.sessionId))
+            let oldest = webhookSessions.values.filter { $0.id != session.id && !pinned.contains($0.id) }
+                .min { $0.updatedAt < $1.updatedAt }
+            if let oldest { webhookSessions[oldest.id] = nil }
+        }
         rebuildSessionList()
-
-        if session.state == .waitingApproval && prev != .waitingApproval {
-            notifySessionEvent(session: session, kind: .waitingApproval, duration: 10.0)
-        } else if session.state == .completed && (prev == .running || prev == .waitingApproval) {
-            notifySessionEvent(session: session, kind: .completed, duration: 10.0)
+        guard notify else { return }
+        if session.state == .waitingApproval && previous?.state != .waitingApproval {
+            notifySessionEvent(session: session, kind: .waitingApproval)
+        } else if session.state == .completed && (previous?.state == .running || previous?.state == .waitingApproval) {
+            notifySessionEvent(session: session, kind: .completed)
         }
     }
 
     func updateQuota(_ newQuota: QuotaSnapshot) {
-        quota = newQuota
+        customQuota = newQuota
+        refreshDisplayedQuota()
+    }
+
+    func updateAgyQuota(_ snapshot: QuotaSnapshot?) {
+        guard monitorAgyQuota else { return }
+        officialQuota = snapshot
+        // An explicit push lasts until the next successful official refresh.
+        if snapshot != nil { customQuota = nil }
+        refreshDisplayedQuota()
+    }
+
+    private func refreshDisplayedQuota() {
+        let next = customQuota ?? officialQuota ?? localQuota ?? .initial
+        if quota != next { quota = next }
     }
 
     // MARK: - Approval Queue Management
 
+    @discardableResult
     func enqueueApproval(
         _ approval: PendingApproval,
         onResolve: ((ApprovalDecision) -> Void)? = nil
-    ) {
-        pendingApprovals.removeAll { $0.id == approval.id }
-        pendingApprovals.insert(approval, at: 0)
-        selectedApprovalIndex = 0
-        selectedSessionId = approval.sessionId
-        if let onResolve {
-            approvalResolvers[approval.id] = onResolve
+    ) -> Bool {
+        guard !pendingApprovals.contains(where: { $0.id == approval.id }) else { return false }
+        pendingApprovals.append(approval)
+        if pendingApprovals.count == 1 {
+            selectedApprovalIndex = 0
+            selectedSessionId = approval.sessionId
         }
-
-        if var session = webhookSessions[approval.sessionId] {
-            session.state = .waitingApproval
-            session.pendingHumanPrompt = approval.detail
-            session.updatedAt = Date()
-            webhookSessions[approval.sessionId] = session
-            rebuildSessionList()
-        }
-
-        if soundEnabled {
-            SoundService.shared.playApprovalRequested()
-        }
-
+        approvalResolvers[approval.id] = onResolve
+        updateApprovalSession(approval.sessionId)
+        if soundEnabled { SoundService.shared.playApprovalRequested() }
         triggerAutoExpand(
             icon: "checkmark.shield.fill",
             message: "待你审批 · \(approval.title)",
             accentHex: 0xF59E0B,
             duration: 10.0
         )
+        return true
     }
 
     func selectNextApproval(delta: Int) {
         guard pendingApprovals.count > 1 else { return }
         let count = pendingApprovals.count
         selectedApprovalIndex = (selectedApprovalIndex + delta + count) % count
+        selectedSessionId = activeApproval?.sessionId
+        if let id = activeApproval?.sessionId { updateApprovalSession(id) }
     }
 
     func resolveActiveApproval(_ decision: ApprovalDecision) {
@@ -449,23 +490,38 @@ final class AppState: ObservableObject {
         resolveApproval(id: current.id, decision: decision)
     }
 
-    func resolveApproval(id: String, decision: ApprovalDecision) {
+    private func removeApproval(id: String, decision: ApprovalDecision) {
         guard let idx = pendingApprovals.firstIndex(where: { $0.id == id }) else { return }
-        let approval = pendingApprovals.remove(at: idx)
+        pendingApprovals.remove(at: idx)
+        if idx < selectedApprovalIndex { selectedApprovalIndex -= 1 }
         selectedApprovalIndex = max(0, min(selectedApprovalIndex, pendingApprovals.count - 1))
+        if let next = activeApproval { selectedSessionId = next.sessionId }
+        let resolver = approvalResolvers.removeValue(forKey: id)
+        resolver?(decision)
+    }
 
-        if let resolver = approvalResolvers.removeValue(forKey: id) {
-            resolver(decision)
-        }
-
-        if var session = webhookSessions[approval.sessionId] {
+    private func updateApprovalSession(_ id: String, decision: ApprovalDecision? = nil) {
+        guard var session = webhookSessions[id] else { return }
+        let pending = activeApproval?.sessionId == id ? activeApproval :
+            pendingApprovals.first(where: { $0.sessionId == id })
+        session.pendingHumanPrompt = pending?.detail
+        if let pending {
+            session.state = .waitingApproval
+            session.currentAction = pending.title
+        } else if let decision {
             session.state = decision == .allow ? .running : .idle
-            session.pendingHumanPrompt = nil
-            session.updatedAt = Date()
-            webhookSessions[approval.sessionId] = session
-            rebuildSessionList()
+            session.currentAction = decision == .allow ? "已允许，等待执行结果" : "已拒绝"
         }
+        session.updatedAt = Date()
+        webhookSessions[id] = session
+        rebuildSessionList()
+    }
 
+    func resolveApproval(id: String, decision: ApprovalDecision, silent: Bool = false) {
+        guard let approval = pendingApprovals.first(where: { $0.id == id }) else { return }
+        removeApproval(id: id, decision: decision)
+        updateApprovalSession(approval.sessionId, decision: decision)
+        guard !silent else { return }
         if soundEnabled {
             if decision == .allow {
                 SoundService.shared.playAllow()

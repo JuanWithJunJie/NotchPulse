@@ -23,10 +23,32 @@ final class AntigravityMonitor {
         var turnFinished: Bool
         var turnEndedWithQuestion: String?
         var latestEventStepIndex: Int
-        var tokens5h: Int
-        var tokens7d: Int
-        var oldest5hDate: Date?
-        var oldest7dDate: Date?
+        var hasSession: Bool
+        var usage: TokenHistory
+    }
+
+    /// Suffix sums make both windows cheap to recompute as time passes without a file write.
+    private struct TokenHistory {
+        var records: [(date: Date, tokens: Int)] = []
+
+        mutating func prepare() {
+            records.sort { $0.date < $1.date }
+            var total = 0
+            for index in records.indices.reversed() {
+                total += records[index].tokens
+                records[index].tokens = total
+            }
+        }
+
+        func after(_ cutoff: Date) -> (date: Date, tokens: Int)? {
+            var low = 0
+            var high = records.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if records[mid].date <= cutoff { low = mid + 1 } else { high = mid }
+            }
+            return low < records.count ? records[low] : nil
+        }
     }
 
     private var cache: [String: CachedTranscript] = [:]
@@ -41,7 +63,7 @@ final class AntigravityMonitor {
         return f
     }()
 
-    init(state: AppState) {
+    init(state: AppState?) {
         self.state = state
     }
 
@@ -61,20 +83,32 @@ final class AntigravityMonitor {
     }
 
     private func scan() {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        guard DispatchQueue.main.sync(execute: { state?.monitorAntigravity == true }) else {
+            cache.removeAll()
+            return
+        }
+        let result = snapshot(home: FileManager.default.homeDirectoryForCurrentUser, now: Date())
+        Task { @MainActor [weak self] in
+            self?.state?.updateAntigravitySessions(result.sessions, computedQuota: result.quota)
+        }
+    }
+
+    func snapshot(home: URL, now: Date) -> (sessions: [AgentSession], quota: QuotaSnapshot?) {
         let brainDir = home.appendingPathComponent(".gemini/antigravity/brain", isDirectory: true)
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: brainDir,
             includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
-        ) else { return }
+        ) else {
+            cache.removeAll()
+            return ([], nil)
+        }
 
-        let now = Date()
         let cutoff7d = now.addingTimeInterval(-7 * 24 * 3600)
         let cutoff5h = now.addingTimeInterval(-5 * 3600)
         let activeCutoff = now.addingTimeInterval(-24 * 3600)
 
-        let metaByConv = loadConversationMetadata(home: home)
+        var scannedIds = Set<String>()
 
         var sessions: [AgentSession] = []
         var totalTokens5h = 0
@@ -97,6 +131,7 @@ final class AntigravityMonitor {
             if modDate < cutoff7d { continue }
 
             let convId = dir.lastPathComponent
+            scannedIds.insert(convId)
             let parsed: CachedTranscript
             if let existing = cache[convId], existing.modDate == modDate && existing.fileSize == fileSize {
                 parsed = existing
@@ -105,8 +140,8 @@ final class AntigravityMonitor {
                 url: logFile,
                 modDate: modDate,
                 fileSize: fileSize,
-                cutoff5h: cutoff5h,
-                cutoff7d: cutoff7d
+                cutoff7d: cutoff7d,
+                now: now
             ) {
                 cache[convId] = fresh
                 parsed = fresh
@@ -114,100 +149,86 @@ final class AntigravityMonitor {
                 continue
             }
 
-            totalTokens5h += parsed.tokens5h
-            totalTokens7d += parsed.tokens7d
-            if let d5 = parsed.oldest5hDate {
-                earliest5h = earliest5h.map { min($0, d5) } ?? d5
+            if let usage = parsed.usage.after(cutoff5h) {
+                totalTokens5h += usage.tokens
+                earliest5h = min(earliest5h ?? usage.date, usage.date)
             }
-            if let d7 = parsed.oldest7dDate {
-                earliest7d = earliest7d.map { min($0, d7) } ?? d7
+            if let usage = parsed.usage.after(cutoff7d) {
+                totalTokens7d += usage.tokens
+                earliest7d = min(earliest7d ?? usage.date, usage.date)
             }
-
-            // Skip internal subagent conversations and archived threads from the main HUD list
+        }
+        cache = cache.filter { scannedIds.contains($0.key) }
+        let active = cache.filter { $0.value.hasSession && $0.value.modDate >= activeCutoff }
+        let metaByConv = loadConversationMetadata(home: home, ids: Set(active.keys))
+        for (convId, parsed) in active {
+            // Internal and archived conversations count toward usage but stay out of the HUD.
             let meta = metaByConv[convId]
-            if meta?.isSubagent == true || meta?.isArchived == true {
-                continue
+            if meta?.isSubagent == true || meta?.isArchived == true { continue }
+            let modDate = parsed.modDate
+            var session = parsed.session
+            // Dynamically refresh title from Antigravity annotations & conversation_summaries.db
+            session.title = resolveSessionTitle(
+                convId: convId,
+                meta: meta,
+                firstUserPrompt: parsed.firstUserPrompt,
+                fallbackTitle: session.title
+            )
+            let age = now.timeIntervalSince(modDate)
+
+            // Priority 1: Explicit unanswered ask_question / RequestFeedback / WAITING_FOR_USER
+            if let q = parsed.waitingQuestion, age < 6 * 3600 {
+                session.state = .waitingApproval
+                session.pendingHumanPrompt = q
+                session.currentAction = "等待你回答：\(q)"
+                session.eventToken = "wait-ask-\(parsed.latestEventStepIndex)"
             }
-
-            if modDate >= activeCutoff {
-                var session = parsed.session
-                // Dynamically refresh title from Antigravity annotations & conversation_summaries.db
-                session.title = resolveSessionTitle(
-                    convId: convId,
-                    meta: meta,
-                    firstUserPrompt: parsed.firstUserPrompt,
-                    fallbackTitle: session.title
-                )
-                let age = now.timeIntervalSince(modDate)
-
-                // Priority 1: Explicit unanswered ask_question / RequestFeedback / WAITING_FOR_USER
-                if let q = parsed.waitingQuestion, age < 6 * 3600 {
+            // Priority 2: Explicit WAITING state from Antigravity runtime (NOT normal RUNNING commands in Turbo mode)
+            else if parsed.waitingRunningStep && age < 1800 {
+                session.state = .waitingApproval
+                session.pendingHumanPrompt = session.pendingHumanPrompt ?? "Antigravity 正在等待你的意见或反馈"
+                session.currentAction = "等待你回复..."
+                session.eventToken = "wait-state-\(parsed.latestEventStepIndex)"
+            }
+            // Priority 3: Agent finished speaking this turn (final text-only PLANNER_RESPONSE)
+            else if parsed.turnFinished {
+                if let plainQ = parsed.turnEndedWithQuestion, age < 3600 {
                     session.state = .waitingApproval
-                    session.pendingHumanPrompt = q
-                    session.currentAction = "等待你回答：\(q)"
-                    session.eventToken = "wait-ask-\(parsed.latestEventStepIndex)"
-                }
-                // Priority 2: Explicit WAITING state from Antigravity runtime (NOT normal RUNNING commands in Turbo mode)
-                else if parsed.waitingRunningStep && age < 1800 {
-                    session.state = .waitingApproval
-                    session.pendingHumanPrompt = session.pendingHumanPrompt ?? "Antigravity 正在等待你的意见或反馈"
-                    session.currentAction = "等待你回复..."
-                    session.eventToken = "wait-state-\(parsed.latestEventStepIndex)"
-                }
-                // Priority 3: Agent finished speaking this turn (final text-only PLANNER_RESPONSE)
-                else if parsed.turnFinished {
-                    if let plainQ = parsed.turnEndedWithQuestion, age < 3600 {
-                        session.state = .waitingApproval
-                        session.pendingHumanPrompt = plainQ
-                        session.currentAction = "有疑问待你回复：\(plainQ)"
-                        session.eventToken = "wait-q-\(parsed.latestEventStepIndex)"
-                    } else {
-                        session.state = .completed
-                        session.pendingHumanPrompt = nil
-                        session.eventToken = "done-\(parsed.latestEventStepIndex)"
-                    }
-                }
-                // Priority 4: Actively working on current turn (USER_INPUT or tool calls in flight)
-                else if age < 90 {
-                    session.state = .running
-                    session.pendingHumanPrompt = nil
-                    session.eventToken = "run-\(parsed.latestEventStepIndex)"
+                    session.pendingHumanPrompt = plainQ
+                    session.currentAction = "有疑问待你回复：\(plainQ)"
+                    session.eventToken = "wait-q-\(parsed.latestEventStepIndex)"
                 } else {
-                    session.state = .idle
+                    session.state = .completed
                     session.pendingHumanPrompt = nil
-                    session.eventToken = "idle-\(parsed.latestEventStepIndex)"
+                    session.eventToken = "done-\(parsed.latestEventStepIndex)"
                 }
-
-                sessions.append(session)
             }
-        }
-
-        sessions.sort { $0.updatedAt > $1.updatedAt }
-        let topSessions = Array(sessions.prefix(6))
-
-        let reset5h = formatCountdown(until: (earliest5h ?? now).addingTimeInterval(5 * 3600), from: now)
-        let reset7d = formatCountdown(until: (earliest7d ?? now).addingTimeInterval(7 * 24 * 3600), from: now)
-
-        Task { @MainActor [weak self] in
-            guard let state = self?.state else { return }
-            // Never overwrite official quota fetched from `agy usage --json` or `/api/quota`
-            if !state.quota.isOfficial {
-                let shortText = Self.formatTokens(totalTokens5h)
-                let longText = Self.formatTokens(totalTokens7d)
-                let quota = QuotaSnapshot(
-                    shortWindow: QuotaWindow(label: "5h", percentUsed: nil, percentRemaining: nil, displayValue: shortText, resetCountdown: reset5h),
-                    longWindow: QuotaWindow(label: "7d", percentUsed: nil, percentRemaining: nil, displayValue: longText, resetCountdown: reset7d),
-                    groups: [],
-                    provider: .antigravity,
-                    sourceLabel: "本地实测 Token",
-                    isOfficial: false,
-                    lastUpdated: now
-                )
-                state.updateAntigravitySessions(topSessions, computedQuota: quota)
+            // Priority 4: Actively working on current turn (USER_INPUT or tool calls in flight)
+            else if age < 90 {
+                session.state = .running
+                session.pendingHumanPrompt = nil
+                session.eventToken = "run-\(parsed.latestEventStepIndex)"
             } else {
-                state.updateAntigravitySessions(topSessions, computedQuota: nil)
+                session.state = .idle
+                session.pendingHumanPrompt = nil
+                session.eventToken = "idle-\(parsed.latestEventStepIndex)"
             }
+
+            sessions.append(session)
         }
+
+        let reset5h = earliest5h.map { formatCountdown(until: $0.addingTimeInterval(5 * 3600), from: now) } ?? ""
+        let reset7d = earliest7d.map { formatCountdown(until: $0.addingTimeInterval(7 * 24 * 3600), from: now) } ?? ""
+        let quota = QuotaSnapshot(
+            shortWindow: QuotaWindow(label: "5h", percentUsed: nil, percentRemaining: nil, displayValue: Self.formatTokens(totalTokens5h), resetCountdown: reset5h),
+            longWindow: QuotaWindow(label: "7d", percentUsed: nil, percentRemaining: nil, displayValue: Self.formatTokens(totalTokens7d), resetCountdown: reset7d),
+            groups: [],
+            provider: .antigravity,
+            sourceLabel: "本地实测 Token",
+            isOfficial: false,
+            lastUpdated: now
+        )
+        return (AgentSession.visibleSessions(sessions, limit: 6), quota)
     }
 
     private func parseTranscript(
@@ -215,11 +236,10 @@ final class AntigravityMonitor {
         url: URL,
         modDate: Date,
         fileSize: UInt64,
-        cutoff5h: Date,
-        cutoff7d: Date
+        cutoff7d: Date,
+        now: Date
     ) -> CachedTranscript? {
-        guard let data = try? Data(contentsOf: url),
-              let content = String(data: data, encoding: .utf8) else { return nil }
+        guard let data = try? Data(contentsOf: url) else { return nil }
 
         var firstDate: Date?
         var firstUserPrompt = ""
@@ -227,10 +247,7 @@ final class AntigravityMonitor {
         var latestFocus = ""
         var latestToolName = ""
         var latestTasks: [TaskStep] = []
-        var tokens5h = 0
-        var tokens7d = 0
-        var oldest5h: Date?
-        var oldest7d: Date?
+        var usage = TokenHistory()
 
         var pendingAskQuestion: String?
         var lastNonErrorType = ""
@@ -239,9 +256,8 @@ final class AntigravityMonitor {
         var lastPlannerContent = ""
         var latestStepIdx = 0
 
-        for line in content.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard let lineData = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+        for lineData in data.split(separator: 10) {
+            guard let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
                 continue
             }
 
@@ -254,16 +270,10 @@ final class AntigravityMonitor {
                 if firstDate == nil { firstDate = d }
                 let inTok = obj["input_tokens"] as? Int ?? 0
                 let outTok = obj["output_tokens"] as? Int ?? 0
-                let stepTokens = inTok + outTok
-                if stepTokens > 0 {
-                    if d >= cutoff7d {
-                        tokens7d += stepTokens
-                        oldest7d = oldest7d.map { min($0, d) } ?? d
-                    }
-                    if d >= cutoff5h {
-                        tokens5h += stepTokens
-                        oldest5h = oldest5h.map { min($0, d) } ?? d
-                    }
+                // Ignore malformed counts before addition. A single step cannot contain billions of tokens.
+                if d > cutoff7d, d <= now, UInt32(exactly: inTok) != nil, UInt32(exactly: outTok) != nil,
+                   inTok + outTok > 0 {
+                    usage.records.append((d, inTok + outTok))
                 }
             }
 
@@ -334,9 +344,8 @@ final class AntigravityMonitor {
             }
         }
 
-        if latestUserPrompt.isEmpty && latestTasks.isEmpty {
-            return nil
-        }
+        let hasSession = !latestUserPrompt.isEmpty || !latestTasks.isEmpty || pendingAskQuestion != nil
+        usage.prepare()
 
         // Only explicit WAITING states (never normal RUNNING commands in Turbo mode!)
         let waitingRunning = (lastNonErrorType == "GENERIC" && (lastNonErrorStatus == "WAITING" || lastNonErrorStatus == "WAITING_FOR_USER"))
@@ -385,16 +394,15 @@ final class AntigravityMonitor {
             turnFinished: turnFinished,
             turnEndedWithQuestion: plainQuestion,
             latestEventStepIndex: latestStepIdx,
-            tokens5h: tokens5h,
-            tokens7d: tokens7d,
-            oldest5hDate: oldest5h,
-            oldest7dDate: oldest7d
+            hasSession: hasSession,
+            usage: usage
         )
     }
 
     // MARK: - Antigravity Sidebar Metadata (annotations/*.pbtxt + conversation_summaries.db)
 
-    private func loadConversationMetadata(home: URL) -> [String: ConversationMeta] {
+    private func loadConversationMetadata(home: URL, ids: Set<String>) -> [String: ConversationMeta] {
+        guard !ids.isEmpty else { return [:] }
         var map: [String: ConversationMeta] = [:]
 
         // 1. Read ~/.gemini/antigravity/conversation_summaries.db (official title, preview, parent_conversation_id)
@@ -413,7 +421,7 @@ final class AntigravityMonitor {
                     defer { sqlite3_finalize(stmt) }
                     while sqlite3_step(stmt) == SQLITE_ROW {
                         let cid = sqliteString(stmt, 0)
-                        guard !cid.isEmpty else { continue }
+                        guard ids.contains(cid) else { continue }
                         let title = sqliteString(stmt, 1).trimmingCharacters(in: .whitespacesAndNewlines)
                         let preview = sqliteString(stmt, 2).trimmingCharacters(in: .whitespacesAndNewlines)
                         let parentId = sqliteString(stmt, 3).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -439,7 +447,7 @@ final class AntigravityMonitor {
         ) {
             for file in files where file.pathExtension == "pbtxt" {
                 let cid = file.deletingPathExtension().lastPathComponent
-                guard let content = try? String(contentsOf: file, encoding: .utf8) else { continue }
+                guard ids.contains(cid), let content = try? String(contentsOf: file, encoding: .utf8) else { continue }
                 let (pbTitle, archived) = parsePbtxtAnnotation(content)
                 var existing = map[cid] ?? ConversationMeta()
                 if !pbTitle.isEmpty {
@@ -632,7 +640,7 @@ final class AntigravityMonitor {
     private func extractUserRequest(_ raw: String) -> String {
         var text = raw
         if let startRange = text.range(of: "<USER_REQUEST>"),
-           let endRange = text.range(of: "</USER_REQUEST>") {
+           let endRange = text.range(of: "</USER_REQUEST>", range: startRange.upperBound..<text.endIndex) {
             text = String(text[startRange.upperBound..<endRange.lowerBound])
         }
         return text
@@ -642,7 +650,7 @@ final class AntigravityMonitor {
 
     private func unquoteJSONString(_ raw: String) -> String {
         if let data = raw.data(using: .utf8),
-           let decoded = try? JSONSerialization.jsonObject(with: data) as? String {
+           let decoded = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? String {
             return decoded
         }
         return raw.trimmingCharacters(in: CharacterSet(charactersIn: "\""))

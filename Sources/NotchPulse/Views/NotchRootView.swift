@@ -70,9 +70,11 @@ struct MiniPulseWaveform: View {
 
 struct NotchRootView: View {
     @EnvironmentObject var state: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var onVisualSizeChanged: (CGSize) -> Void
     var onCollapse: () -> Void
     var onTapCollapsed: () -> Void
+    var onApprovalVisibilityChanged: (PendingApproval, Bool) -> Void
 
     /// Strictly prioritizes live actionable states for the collapsed notch ears:
     /// 1. Waiting / Asking (问询) -> amber asking pixel animation
@@ -209,6 +211,12 @@ struct NotchRootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .transaction { transaction in
+            if reduceMotion {
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+        }
     }
 
     private func reportSize(_ size: CGSize) {
@@ -336,50 +344,22 @@ struct NotchRootView: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            if state.showSettings {
-                SettingsView()
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
-            } else if state.showUsageDetail {
-                UsageDetailView()
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
-            } else if !state.sessions.isEmpty {
-                let visibleSessions = Array(state.sessions.prefix(8))
-                // Scroll only if extremely tall (> 560pt); otherwise expands to exact full height with zero clipping!
-                VStack(spacing: 4.5) {
-                    ForEach(visibleSessions) { session in
-                        let expanded = (session.id == state.activeSession?.id)
-                        let approval = state.pendingApprovals.first(where: { $0.sessionId == session.id })
-                        SessionAccordionRowView(
-                            session: session,
-                            isExpanded: expanded,
-                            sessionApproval: approval
-                        ) {
-                            if state.soundEnabled {
-                                SoundService.shared.playClick()
-                            }
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                if state.selectedSessionId == session.id {
-                                    state.selectedSessionId = ""
-                                } else {
-                                    state.selectedSessionId = session.id
-                                    state.expandAllTasks = false
-                                }
-                            }
-                        }
-                    }
-                }
+            // A single, stationary banner keeps mouse and keyboard decisions
+            // on the same request, even for multiple requests in one session.
+            if !state.showSettings, !state.showUsageDetail, let approval = state.activeApproval {
+                ApprovalBannerView(approval: approval)
+                    .padding(.horizontal, 12)
+                    .onAppear { onApprovalVisibilityChanged(approval, true) }
+                    .onDisappear { onApprovalVisibilityChanged(approval, false) }
+                    .id(approval)
+                    .transaction { $0.animation = nil }
+            }
 
-                if let activeApproval = state.activeApproval {
-                    let shownInsideExpanded = visibleSessions.contains {
-                        $0.id == state.activeSession?.id && $0.id == activeApproval.sessionId
-                    }
-                    if !shownInsideExpanded {
-                        ApprovalBannerView(approval: activeApproval)
-                            .padding(.horizontal, 12)
-                    }
-                }
-            } else {
-                emptyStateView
+            // Fit short content exactly, then let long task lists scroll inside
+            // the display bounds while the controls and approval stay visible.
+            ViewThatFits(in: .vertical) {
+                drawerContent.fixedSize(horizontal: false, vertical: true)
+                ScrollView(.vertical) { drawerContent }
             }
 
             if let toast = state.lastToastMessage {
@@ -400,13 +380,59 @@ struct NotchRootView: View {
         .padding(.bottom, 10)
     }
 
+    @ViewBuilder
+    private var drawerContent: some View {
+        if state.showSettings {
+            SettingsView()
+        } else if state.showUsageDetail {
+            UsageDetailView()
+        } else if !state.sessions.isEmpty {
+            let visibleSessions = Self.visibleSessions(state.sessions, selected: state.activeSession)
+            VStack(spacing: 4.5) {
+                ForEach(visibleSessions) { session in
+                    let approvalIndex = state.pendingApprovals.firstIndex { $0.sessionId == session.id }
+                    SessionAccordionRowView(
+                        session: session,
+                        isExpanded: session.id == state.selectedSessionId,
+                        hasPendingApproval: approvalIndex != nil
+                    ) {
+                        if state.soundEnabled { SoundService.shared.playClick() }
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            if state.selectedSessionId == session.id {
+                                state.selectedSessionId = ""
+                            } else {
+                                if let approvalIndex, state.activeApproval?.sessionId != session.id {
+                                    state.selectNextApproval(delta: approvalIndex - state.selectedApprovalIndex)
+                                }
+                                state.selectedSessionId = session.id
+                                state.expandAllTasks = false
+                            }
+                        }
+                    }
+                }
+            }
+        } else if state.activeApproval == nil {
+            emptyStateView
+        }
+    }
+
+    // A completion can rank below eight running sessions. Keep the selected
+    // event visible instead of suppressing its peek and dropping its row.
+    static func visibleSessions(_ sessions: [AgentSession], selected: AgentSession?) -> [AgentSession] {
+        var visible = Array(sessions.prefix(8))
+        if let selected, sessions.count > visible.count, !visible.contains(where: { $0.id == selected.id }) {
+            visible[visible.count - 1] = selected
+        }
+        return visible
+    }
+
     private var emptyStateView: some View {
         VStack(spacing: 7) {
             PixelMascotView(state: .idle, size: 30)
             Text("暂无活跃 Agent 会话")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundColor(.white.opacity(0.85))
-            Text("正在监听 Antigravity · Claude Code · Codex · DeepSeek（按 ⌥Space 呼出）")
+            Text("可在设置中选择监听源")
                 .font(.system(size: 11))
                 .foregroundColor(.white.opacity(0.45))
         }

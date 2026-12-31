@@ -8,7 +8,9 @@ struct NotchPulseMain {
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
-        app.run()
+        // NSApplication.delegate is weak. Keep the owner of all monitors alive
+        // for the full event loop, including optimized release builds.
+        withExtendedLifetime(delegate) { app.run() }
     }
 }
 
@@ -24,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         activityToken = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            options: [.userInitiatedAllowingIdleSystemSleep],
             reason: "NotchPulse live agent session monitoring and audio notifications"
         )
 

@@ -122,11 +122,13 @@ struct AgentSession: Identifiable, Codable, Hashable {
 
     /// Honest recency relative to the session's last activity (updatedAt), not thread birth (startedAt).
     var recencyText: String {
+        // iTerm reports current processing status, not the time its input became idle.
+        if source == .iTerm2 && state == .idle { return "空闲" }
         let seconds = max(0, Int(Date().timeIntervalSince(updatedAt)))
         if state == .running && seconds < 120 {
             return "运行中"
         }
-        if seconds < 45 { return "刚刚" }
+        if seconds < 60 { return "刚刚" }
         let minutes = seconds / 60
         if minutes < 60 { return "\(minutes)m前" }
         let hours = minutes / 60
@@ -191,7 +193,7 @@ struct QuotaSnapshot: Codable, Hashable {
         longWindow: QuotaWindow(label: "7d", percentUsed: nil, percentRemaining: nil, displayValue: "--", resetCountdown: ""),
         groups: [],
         provider: .antigravity,
-        sourceLabel: "正在同步官方额度...",
+        sourceLabel: "暂无额度数据",
         isOfficial: false,
         lastUpdated: Date()
     )
@@ -207,4 +209,30 @@ struct PeekEvent: Identifiable, Equatable {
     let icon: String
     let message: String
     let accentHex: UInt32
+}
+
+extension SessionActivityState {
+    var displayPriority: Int {
+        switch self {
+        case .waitingApproval: return 4
+        case .running: return 3
+        case .error: return 2
+        case .completed, .idle: return 1
+        }
+    }
+}
+
+extension AgentSession {
+    func precedes(_ other: AgentSession) -> Bool {
+        if state.displayPriority != other.state.displayPriority {
+            return state.displayPriority > other.state.displayPriority
+        }
+        if updatedAt != other.updatedAt { return updatedAt > other.updatedAt }
+        return id < other.id
+    }
+
+    /// Apply the per-source limit after prioritizing unresolved requests, matching the HUD.
+    static func visibleSessions(_ sessions: [AgentSession], limit: Int = 4) -> [AgentSession] {
+        Array(sessions.sorted { $0.precedes($1) }.prefix(limit))
+    }
 }

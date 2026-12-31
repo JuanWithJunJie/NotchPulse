@@ -46,7 +46,7 @@ struct SettingsView: View {
 
             Spacer()
 
-            Text(state.serverRunning ? ":\(state.serverPort) 在线" : "HTTP 离线")
+            Text(state.serverRunning ? ":\(String(state.serverPort)) 在线" : "HTTP 离线")
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundColor(state.serverRunning ? Color(red: 0.32, green: 0.86, blue: 0.56) : .orange)
         }
@@ -120,7 +120,7 @@ struct SettingsView: View {
                     Text("全局呼出")
                         .font(.system(size: 10.5))
                         .foregroundColor(.white.opacity(0.45))
-                    Text("⌥Space")
+                    Text(HotKeyService.shared.isRegistered ? "⌥Space" : "⌥Space 不可用")
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                         .foregroundColor(.white.opacity(0.82))
                         .padding(.horizontal, 6)
@@ -255,31 +255,37 @@ struct SettingsView: View {
                     Text(state.quota.sourceLabel)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.white.opacity(0.86))
-                    Text("自动通过 agy usage 同步（每 90 秒）")
+                    Text(state.monitorAgyQuota ? "每 90 秒及任务完成时调用 agy usage，可能联网" : "已停用 agy usage，仍可显示本地或自定义用量")
                         .font(.system(size: 10))
                         .foregroundColor(.white.opacity(0.45))
                 }
 
                 Spacer()
 
+                Toggle("官方额度", isOn: $state.monitorAgyQuota)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(0.86))
+
                 actionButton(state.isRefreshingQuota ? "同步中..." : "立即同步", icon: "arrow.clockwise") {
                     if state.soundEnabled { SoundService.shared.playClick() }
                     state.onRequestQuotaRefresh?()
                 }
+                .disabled(!state.monitorAgyQuota || state.isRefreshingQuota)
             }
         }
     }
 
     private var hooksTab: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("本地接口：http://127.0.0.1:\(state.serverPort)/api/event  |  /api/claude-hook")
+            Text("本地接口：http://127.0.0.1:\(String(state.serverPort))/api/event  |  /api/claude-hook")
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundColor(.white.opacity(0.55))
 
             HStack(spacing: 8) {
                 actionButton("复制 Claude Hooks 配置", icon: "doc.on.doc") {
                     copyClaudeHookSnippet()
-                    state.showToast("已复制 Claude Code settings.json 配置")
                 }
 
                 Spacer()
@@ -336,18 +342,30 @@ struct SettingsView: View {
     private func copyClaudeHookSnippet() {
         let hookScriptPath = Bundle.main.url(forResource: "claude-hook", withExtension: "sh")?.path
             ?? "/Applications/NotchPulse.app/Contents/Resources/claude-hook.sh"
-        let snippet = """
-        {
-          "hooks": {
-            "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "\(hookScriptPath)" }] }],
-            "PreToolUse": [{ "hooks": [{ "type": "command", "command": "\(hookScriptPath)" }] }],
-            "PostToolUse": [{ "hooks": [{ "type": "command", "command": "\(hookScriptPath)" }] }],
-            "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "\(hookScriptPath)" }] }],
-            "Stop": [{ "hooks": [{ "type": "command", "command": "\(hookScriptPath)" }] }]
-          }
+        guard FileManager.default.isExecutableFile(atPath: hookScriptPath),
+              let snippet = try? ClaudeHookConfiguration.snippet(path: hookScriptPath, port: state.serverPort) else {
+            state.showToast("未找到可用的 Hook 脚本，请使用打包的 NotchPulse.app")
+            return
         }
-        """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(snippet, forType: .string)
+        state.showToast("已复制 Claude Code settings.json 配置")
+    }
+}
+
+enum ClaudeHookConfiguration {
+    static func snippet(path: String, port: UInt16) throws -> String {
+        let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let command = "NOTCHPULSE_PORT=\(port) \(quoted)"
+        var events: [String: Any] = [:]
+        for event in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop",
+                      "StopFailure", "Interrupt", "SessionEnd"] {
+            var hook: [String: Any] = ["type": "command", "command": command]
+            if event == "PermissionRequest" { hook["timeout"] = 130 }
+            events[event] = [["hooks": [hook]]]
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["hooks": events],
+                                              options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
     }
 }

@@ -6,17 +6,17 @@ struct SessionAccordionRowView: View {
     @EnvironmentObject var state: AppState
     let session: AgentSession
     let isExpanded: Bool
-    let sessionApproval: PendingApproval?
+    let hasPendingApproval: Bool
     var onToggle: () -> Void
 
     @State private var isHovering: Bool = false
 
     private var needsHumanAction: Bool {
-        sessionApproval != nil || session.state == .waitingApproval
+        hasPendingApproval || session.state == .waitingApproval
     }
 
     private var showsActionCard: Bool {
-        sessionApproval != nil || (session.state == .waitingApproval && session.pendingHumanPrompt != nil)
+        hasPendingApproval || (session.state == .waitingApproval && session.pendingHumanPrompt != nil)
     }
 
     /// Prompt text stripped of the leading "你: " label for deduplication comparison.
@@ -73,6 +73,14 @@ struct SessionAccordionRowView: View {
     }
 
     var body: some View {
+        // The monitors skip publishing identical snapshots. Refresh relative
+        // times and the five-minute celebration even while a pinned row is idle.
+        TimelineView(.periodic(from: .now, by: 15)) { _ in
+            card
+        }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
             headerRow
 
@@ -208,6 +216,7 @@ struct SessionAccordionRowView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("跳转到 \(session.jumpTargetApp)")
                     .help("一键跳转到 \(session.jumpTargetApp)")
                 }
 
@@ -221,9 +230,9 @@ struct SessionAccordionRowView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, isExpanded ? 7.5 : 6)
         .contentShape(Rectangle())
-        .onTapGesture {
-            onToggle()
-        }
+        .onTapGesture { onToggle() }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: isExpanded ? "收起会话" : "展开会话") { onToggle() }
     }
 
     // MARK: - In-Place Expanded Detail Body
@@ -259,7 +268,7 @@ struct SessionAccordionRowView: View {
             }
 
             // Waiting for human answer / confirmation banner (e.g., Antigravity ask_question, Codex/Claude input)
-            if sessionApproval == nil, session.state == .waitingApproval, let prompt = session.pendingHumanPrompt {
+            if !hasPendingApproval, session.state == .waitingApproval, let prompt = session.pendingHumanPrompt {
                 waitingHumanCard(prompt: prompt)
                     .padding(.horizontal, 8)
             }
@@ -270,13 +279,8 @@ struct SessionAccordionRowView: View {
                     .padding(.horizontal, 8)
             }
 
-            if let approval = sessionApproval {
-                ApprovalBannerView(approval: approval)
-                    .padding(.horizontal, 8)
-            }
-
             // Clean fallback when manually expanding a completed session with no remaining tasks or actions
-            if !hasAnyBodyContent {
+            if !hasAnyBodyContent && session.state == .completed {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 10.5))
