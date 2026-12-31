@@ -358,8 +358,8 @@ enum ClaudeHookConfiguration {
         let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
         let command = "NOTCHPULSE_PORT=\(port) \(quoted)"
         var events: [String: Any] = [:]
-        for event in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop",
-                      "StopFailure", "Interrupt", "SessionEnd"] {
+        for event in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+                      "PermissionRequest", "Stop", "StopFailure", "Interrupt", "SessionEnd"] {
             var hook: [String: Any] = ["type": "command", "command": command]
             if event == "PermissionRequest" { hook["timeout"] = 130 }
             events[event] = [["hooks": [hook]]]

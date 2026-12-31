@@ -25,7 +25,7 @@ P1 表示可能误授权、暴露信息、崩溃或错过需要干预的事件�
 | P1 · 9/10 | `claude-hook.sh:14–26` 在整个载荷里搜索事件名，把正文放进命令参数。`SettingsView.swift:337–349` 拼接路径，未处理路径引号和端口。 | 解析顶层事件名，通过标准输入传输，只输出合法的允许或拒绝决定。配置按 Shell 和 JSON 两层转义，超时依次为 120、125、130 秒。见 `WebhookTests.testBundledScriptReturnsOnlyClaudeDecision` 和配置测试。 |
 | P1 · 9/10 | `WindowJumpService.swift:28–54` 模糊匹配进程，将外部名称拼入 AppleScript。 | 只按准确的运行应用名或 Bundle ID 激活，未运行时仅尝试已知客户端。iTerm2 脚本固定，传入独立的字符串参数。见 `UIBehaviorTests.testJumpTreatsTabHintAsOneLiteralArgument`。 |
 | P1 · 10/10 | `AppState.swift:278–319,359–388` 被隐藏或与 Hook 重复的会话仍触发通知。先遍历到的新问询也可能被更旧的覆盖。 | 各源在读取前检查开关，返回时再次检查。重新开启首轮静默，同轮等待优先、同类取最新，暂时消失后不重放。见 `AppStateTests` 的关闭、去重、短暂缺失与排序测试。 |
-| P1 · 10/10 | `MultiAgentMonitor.swift:296,633–678,1553` 其他工具结果会清掉问询，取消后还可能显示运行。`AntigravityMonitor.swift:634` 结束标签在前时可构造无效范围。 | 有调用 ID 时关联结果，区分中断和新轮次，在起点之后查找结束标签。用合成 Claude、Codex、DeepSeek 和 Antigravity 日志验证。见 `MonitorTests`。 |
+| P1 · 10/10 | `LocalWebhookServer.swift:324`、`MultiAgentMonitor.swift:296,633–678,1553` 其他工具结果会清掉问询，取消后还可能显示运行。`AntigravityMonitor.swift:634` 结束标签在前时可构造无效范围。 | 日志和 Hook 按调用 ID 关联结果，审批结束后恢复其他待答问题。区分中断和新轮次，在起点之后查找结束标签。见 `MonitorTests` 和 `WebhookTests.testParallelHooksKeepQuestionsUntilTheirOwnResult`。 |
 | P2 · 9/10 | `MultiAgentMonitor.swift:150,199,540,564,699,1647` 先截取最近会话会挤掉问询，长日志全量读取，元数据更新可能覆盖真实请求。 | 按状态再按时间排序，首尾分段取样，逐行容忍半写记录，合并 SQLite 标题与归档信息。使用 3 MB 非压缩、5 MB 压缩前数据及临时数据库验收。 |
 | P2 · 10/10 | `AntigravityMonitor.swift:101–124` 将滚动用量和文件一起缓存，文件不再更新时过期用量仍在。 | 缓存按时间排序的累计值，每轮按当前时间重算两个窗口。见 `MonitorTests.testAntigravityCachedUsageExpiresWithoutFileWrites`。 |
 | P2 · 10/10 | `AgyQuotaService.swift:88–98,141–175` 等待进程退出才读管道，缺失额度可能显示为满额或复制其他窗口。`UsageDetailView.swift:47` 无分组时始终加载。 | 边运行边读，限制输出与时间。区分官方、自定义和本地统计。缺值显示 `--`，失败可回退，官方同步可独立关闭。见 `QuotaTests`、`AppStateTests.testQuotaSourcePriorityAndFallback` 和 `WebhookTests.testInvalidQuotaCannotReplaceCustomSnapshot`。 |
@@ -49,5 +49,5 @@ codesign --verify --deep --strict dist/NotchPulse.app
 测试使用临时偏好域、合成日志、临时 SQLite 和随机回环端口。Hook 测试实际运行仓库脚本。离屏检查覆盖收起态、设置、缺失额度、同会话多审批、两行命令和四十行命令。未采集真实用户会话，也未向外部 Agent 发送审批。
 
 - **权限与真机**。在有刘海和外接显示器上分别检查全屏、切换桌面、睡眠唤醒。原应用输入时触发审批，确认焦点保留。显式聚焦后分页，核对操作再按回车或 Esc。用真实 iTerm2 验证授权、拒绝授权和重名标签，另验登录项与音效。
-- **数据边界**。本机 HTTP 信任同机进程，无调用方身份认证。不能将该端口转发到外网。日志推断和终端标题匹配仍有不确定性。日志开关只控制该来源后续扫描，已启动的外部调用可能运行至截止时间。
+- **数据边界**。本机 HTTP 信任同机进程，无调用方身份认证。不能将该端口转发到外网。日志推断和终端标题匹配仍有不确定性。[Claude 的 PermissionRequest](https://code.claude.com/docs/en/hooks#permissionrequest-input) 不带调用 ID，拒绝时只在同名问询唯一时清除，歧义时等待后续结果或轮次结束。日志开关只控制该来源后续扫描，已启动的外部调用可能运行至截止时间。
 - **资源边界**。Claude、Codex 取文件开头 512 KiB 和末尾 2 MiB，再按来源检查最近记录。超出采样范围的历史任务可能不完整。zstd 解压需遍历压缩流。Antigravity 文件变动后仍会重读该文件。后续应在大规模真实工作区测量 CPU、内存与耗电，再判断是否引入增量索引。

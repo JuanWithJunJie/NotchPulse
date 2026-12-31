@@ -110,6 +110,21 @@ struct AgentSession: Identifiable, Codable, Hashable {
     var jumpWindowHint: String?
     var eventToken: String? = nil
 
+    // A synchronous approval temporarily takes precedence over questions from parallel tools.
+    struct HookQuestion: Codable, Hashable {
+        let tool: String
+        let callID: String?
+        let prompt: String
+    }
+    var hookQuestions: [HookQuestion] = []
+
+    mutating func restoreHookQuestion() {
+        guard let question = hookQuestions.first else { return }
+        state = .waitingApproval
+        pendingHumanPrompt = question.prompt
+        currentAction = "等待回答：\(question.prompt)"
+    }
+
     var doneCount: Int { tasks.filter { $0.status == .done }.count }
     var inProgressCount: Int { tasks.filter { $0.status == .inProgress }.count }
     var pendingCount: Int { tasks.filter { $0.status == .pending }.count }

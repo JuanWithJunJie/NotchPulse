@@ -407,14 +407,20 @@ final class AppState: ObservableObject {
         session.startedAt = previous?.startedAt ?? session.startedAt
         switch session.state {
         case .completed, .error, .idle:
+            session.hookQuestions.removeAll()
             session.pendingHumanPrompt = nil
             for approval in pendingApprovals where approval.sessionId == session.id {
                 removeApproval(id: approval.id, decision: .deny)
             }
         case .running, .waitingApproval:
-            if let pending = pendingApprovals.first(where: { $0.sessionId == session.id }) {
+            let pending = activeApproval?.sessionId == session.id ? activeApproval :
+                pendingApprovals.first(where: { $0.sessionId == session.id })
+            if let pending {
                 session.state = .waitingApproval
                 session.pendingHumanPrompt = pending.detail
+                session.currentAction = pending.title
+            } else {
+                session.restoreHookQuestion()
             }
         }
         webhookSessions[session.id] = session
@@ -511,6 +517,7 @@ final class AppState: ObservableObject {
         } else if let decision {
             session.state = decision == .allow ? .running : .idle
             session.currentAction = decision == .allow ? "已允许，等待执行结果" : "已拒绝"
+            session.restoreHookQuestion()
         }
         session.updatedAt = Date()
         webhookSessions[id] = session
@@ -519,6 +526,12 @@ final class AppState: ObservableObject {
 
     func resolveApproval(id: String, decision: ApprovalDecision, silent: Bool = false) {
         guard let approval = pendingApprovals.first(where: { $0.id == id }) else { return }
+        // PermissionRequest has no call ID. Only clear a denied question if it is unambiguous.
+        if decision == .deny, let tool = approval.toolName, var session = webhookSessions[approval.sessionId],
+           session.hookQuestions.filter({ $0.tool == tool }).count == 1 {
+            session.hookQuestions.removeAll { $0.tool == tool }
+            webhookSessions[session.id] = session
+        }
         removeApproval(id: id, decision: decision)
         updateApprovalSession(approval.sessionId, decision: decision)
         guard !silent else { return }

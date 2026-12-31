@@ -127,6 +127,54 @@ final class WebhookTests: XCTestCase {
         XCTAssertNil(state.activeApproval)
     }
 
+    func testParallelHooksKeepQuestionsUntilTheirOwnResult() async throws {
+        let state = makeState()
+        let server = try await start(state)
+        defer { server.stop() }
+        let port = try XCTUnwrap(server.listeningPort)
+        func hook(_ event: String, _ name: String, _ id: String) async throws {
+            let body = #"{"hook_event_name":"\#(event)","session_id":"s","tool_name":"\#(name)","tool_use_id":"\#(id)","tool_input":{"questions":[{"question":"\#(id)?"}]}}"#
+            _ = try await request(port, "api/claude-hook", body: body)
+        }
+        try await hook("PreToolUse", "AskUserQuestion", "first")
+        try await hook("PreToolUse", "Bash", "parallel")
+        XCTAssertEqual(state.sessions.first?.pendingHumanPrompt, "first?")
+        try await hook("PostToolUse", "Bash", "parallel")
+        XCTAssertEqual(state.waitingHumanCount, 1)
+        try await hook("PreToolUse", "AskUserQuestion", "second")
+        try await hook("PostToolUse", "AskUserQuestion", "first")
+        XCTAssertEqual(state.sessions.first?.pendingHumanPrompt, "second?")
+        let body = #"{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"Bash","tool_input":{"command":"test"}}"#
+        let pending = Task { try await request(port, "api/claude-hook", body: body) }
+        try await waitUntil { state.activeApproval != nil }
+        state.resolveActiveApproval(.allow)
+        _ = try await pending.value
+        XCTAssertEqual(state.sessions.first?.pendingHumanPrompt, "second?")
+        try await hook("PostToolUseFailure", "AskUserQuestion", "second")
+        XCTAssertEqual(state.waitingHumanCount, 0)
+        try await hook("PreToolUse", "ExitPlanMode", "plan")
+        try await hook("Interrupt", "", "")
+        try await hook("UserPromptSubmit", "", "")
+        XCTAssertNil(state.sessions.first?.pendingHumanPrompt)
+    }
+
+    func testDeniedPlanCannotRemoveAnUnrelatedQuestion() async throws {
+        let state = makeState()
+        let server = try await start(state)
+        defer { server.stop() }
+        let port = try XCTUnwrap(server.listeningPort)
+        _ = try await request(port, "api/claude-hook", body: #"{"hook_event_name":"PreToolUse","session_id":"s","tool_name":"ExitPlanMode"}"#)
+        _ = try await request(port, "api/claude-hook", body: #"{"hook_event_name":"PreToolUse","session_id":"s","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Still here?"}]}}"#)
+        let body = #"{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"ExitPlanMode","tool_input":{}}"#
+        let pending = Task { try await request(port, "api/claude-hook", body: body) }
+        try await waitUntil { state.activeApproval != nil }
+        state.resolveActiveApproval(.deny)
+        _ = try await pending.value
+        XCTAssertEqual(state.sessions.first?.pendingHumanPrompt, "Still here?")
+        _ = try await request(port, "api/claude-hook", body: #"{"hook_event_name":"PostToolUse","session_id":"s","tool_name":"AskUserQuestion"}"#)
+        XCTAssertEqual(state.waitingHumanCount, 0)
+    }
+
     func testMalformedApprovalDoesNotBecomeAnUntrackedEvent() async throws {
         let state = makeState()
         let server = try await start(state)
@@ -174,6 +222,7 @@ final class WebhookTests: XCTestCase {
         let text = try ClaudeHookConfiguration.snippet(path: "/A B/it's \"local\".sh", port: 54321)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
         let events = try XCTUnwrap(json["hooks"] as? [String: [[String: Any]]])
+        XCTAssertNotNil(events["PostToolUseFailure"])
         let request = try XCTUnwrap(events["PermissionRequest"]?.first?["hooks"] as? [[String: Any]])
         XCTAssertEqual(request.first?["command"] as? String, #"NOTCHPULSE_PORT=54321 '/A B/it'\''s "local".sh'"#)
         XCTAssertGreaterThan(try XCTUnwrap(request.first?["timeout"] as? Int), 125)

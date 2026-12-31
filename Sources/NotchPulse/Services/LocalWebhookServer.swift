@@ -143,16 +143,16 @@ final class LocalWebhookServer {
             client.send("400 Bad Request", ["error": "Too many tasks"])
             return
         }
-        let tasks = steps.enumerated().map { index, item in
-            TaskStep(id: "\(sessionId)-task-\(index)", title: item.title,
-                     status: TaskStepStatus(rawStatus: item.status ?? "pending"))
-        }
-
         let reserved = ["claude-", "cc-local-", "codex-", "ag-", "dsh-", "iterm-tab-", "deepseek-harness-queue"]
         guard !sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, sessionId.utf8.count <= 256,
               !reserved.contains(where: sessionId.hasPrefix) else {
             client.send("400 Bad Request", ["error": "Invalid or reserved session ID"])
             return
+        }
+
+        let tasks = steps.enumerated().map { index, item in
+            TaskStep(id: "\(sessionId)-task-\(index)", title: item.title,
+                     status: TaskStepStatus(rawStatus: item.status ?? "pending"))
         }
 
         let session = AgentSession(
@@ -198,6 +198,7 @@ final class LocalWebhookServer {
         let cwd = json["cwd"] as? String ?? ""
         let folderName = cwd.isEmpty ? "Claude Code" : URL(fileURLWithPath: cwd).lastPathComponent
         let toolName = json["tool_name"] as? String ?? ""
+        let callID = json["tool_use_id"] as? String
         let toolInput = json["tool_input"] as? [String: Any] ?? [:]
 
         var existing = state.sessions.first(where: { $0.id == sessionId }) ?? AgentSession(
@@ -220,6 +221,7 @@ final class LocalWebhookServer {
 
         switch eventName {
         case "UserPromptSubmit":
+            existing.hookQuestions.removeAll()
             if let prompt = json["prompt"] as? String {
                 let clean = prompt.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
                 existing.promptPreview = "你: \(clean)"
@@ -232,10 +234,9 @@ final class LocalWebhookServer {
             existing.state = .running
 
         case "PreToolUse":
+            existing.state = .running
             existing.pendingHumanPrompt = nil
             if toolName == "TodoWrite", let todos = toolInput["todos"] as? [[String: Any]] {
-                existing.state = .running
-                existing.pendingHumanPrompt = nil
                 existing.tasks = todos.enumerated().compactMap { idx, item in
                     let content = item["content"] as? String ?? item["title"] as? String ?? ""
                     guard !content.isEmpty else { return nil }
@@ -244,40 +245,39 @@ final class LocalWebhookServer {
                 }
                 existing.currentAction = "更新任务进度 (\(existing.doneCount)/\(existing.tasks.count))"
             } else if toolName == "TaskCreate" {
-                existing.state = .running
                 let subject = (toolInput["subject"] as? String) ?? (toolInput["description"] as? String) ?? ""
                 if !subject.isEmpty {
                     existing.tasks.append(TaskStep(id: "\(sessionId)-task-\(existing.tasks.count)", title: subject, status: .pending))
                 }
             } else if toolName == "TaskUpdate" {
-                existing.state = .running
                 let stRaw = toolInput["status"] as? String
                 if let tid = toolInput["taskId"] as? String, let idx = Int(tid), idx > 0, idx - 1 < existing.tasks.count, let stRaw {
                     existing.tasks[idx - 1].status = TaskStepStatus(rawStatus: stRaw)
                 }
-            } else if toolName == "AskUserQuestion" {
-                let q = ((toolInput["questions"] as? [[String: Any]])?.first?["question"] as? String)
-                    ?? "Claude Code 正在等你回答问题"
-                existing.state = .waitingApproval
-                existing.pendingHumanPrompt = q
-                existing.currentAction = "等待回答：\(q)"
-            } else if toolName == "ExitPlanMode" {
-                let q = "Claude Code 已完成方案规划，等待你确认执行"
-                existing.state = .waitingApproval
-                existing.pendingHumanPrompt = q
-                existing.currentAction = q
+            } else if toolName == "AskUserQuestion" || toolName == "ExitPlanMode" {
+                let question = (toolInput["questions"] as? [[String: Any]])?.first?["question"] as? String
+                let prompt = toolName == "ExitPlanMode" ? "Claude Code 已完成方案规划，等待你确认执行" :
+                    (question ?? "Claude Code 正在等你回答问题")
+                let item = AgentSession.HookQuestion(tool: toolName, callID: callID, prompt: prompt)
+                if let index = existing.hookQuestions.firstIndex(where: { $0.tool == toolName && $0.callID == callID }) {
+                    existing.hookQuestions[index] = item
+                } else if existing.hookQuestions.count < 32 {
+                    existing.hookQuestions.append(item)
+                } else {
+                    client.send("429 Too Many Requests", ["error": "Question queue full"])
+                    return
+                }
             } else {
-                existing.state = .running
-                existing.pendingHumanPrompt = nil
                 let detail = summarizeToolInput(toolInput)
                 existing.currentAction = detail.isEmpty ? "调用工具 \(toolName)" : "\(toolName): \(detail)"
             }
 
-        case "PostToolUse":
+        case "PostToolUse", "PostToolUseFailure":
+            existing.hookQuestions.removeAll { $0.tool == toolName && $0.callID == callID }
             existing.state = .running
             existing.pendingHumanPrompt = nil
             if !toolName.isEmpty {
-                existing.currentAction = "已完成 \(toolName)"
+                existing.currentAction = eventName == "PostToolUse" ? "已完成 \(toolName)" : "工具失败 \(toolName)"
             }
 
         case "PermissionRequest":
