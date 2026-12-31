@@ -136,7 +136,7 @@ struct ApprovalBannerView: View {
 
                 Spacer(minLength: 6)
 
-                if let targetApp = approval.targetApp, !targetApp.isEmpty {
+                if let targetApp = approval.targetApp ?? session?.jumpTargetApp, !targetApp.isEmpty {
                     Button {
                         if let session, session.jumpTargetApp == targetApp {
                             state.jumpToSession(session)

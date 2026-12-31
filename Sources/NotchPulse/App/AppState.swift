@@ -6,6 +6,12 @@ private enum PrefKey {
     static let soundVolume = "np.soundVolume"
     static let soundTheme = "np.soundTheme"
     static let showQuotaRemaining = "np.showQuotaRemaining"
+    static let selectedQuotaProvider = "np.selectedQuotaProvider"
+    static let syncCodexQuota = "np.syncCodexQuota"
+    static let syncClaudeQuota = "np.syncClaudeQuota"
+    static let syncDeepSeekQuota = "np.syncDeepSeekQuota"
+    static let inferReplyQuestions = "np.inferReplyQuestions"
+    static let sortSessionsByRecency = "np.sortSessionsByRecency"
     static let monitorAntigravity = "np.monitorAntigravity"
     static let monitorAgyQuota = "np.monitorAgyQuota"
     static let monitorClaudeLocal = "np.monitorClaudeLocal"
@@ -20,7 +26,12 @@ private enum PrefKey {
 
 @MainActor
 final class AppState: ObservableObject {
-    @Published var isExpanded: Bool = false
+    @Published var isExpanded = false {
+        didSet {
+            if !isExpanded { isHoveringQuotaCarousel = false }
+            scheduleQuotaCarousel()
+        }
+    }
     @Published var isPinned: Bool = false
     @Published var showSettings: Bool = false
     @Published var showUsageDetail: Bool = false
@@ -49,6 +60,35 @@ final class AppState: ObservableObject {
     @Published var showQuotaRemaining: Bool {
         didSet { defaults.set(showQuotaRemaining, forKey: PrefKey.showQuotaRemaining) }
     }
+    @Published var inferReplyQuestions: Bool {
+        didSet {
+            defaults.set(inferReplyQuestions, forKey: PrefKey.inferReplyQuestions)
+            lastScan.removeAll()
+        }
+    }
+    @Published var sortSessionsByRecency: Bool {
+        didSet {
+            defaults.set(sortSessionsByRecency, forKey: PrefKey.sortSessionsByRecency)
+            rebuildSessionList()
+        }
+    }
+    @Published var selectedQuotaProvider: AgentSource {
+        didSet {
+            defaults.set(selectedQuotaProvider.rawValue, forKey: PrefKey.selectedQuotaProvider)
+            pushedProvider = nil
+            refreshDisplayedQuota()
+            quotaCarouselIndex = carouselQuotaProviders.firstIndex(of: selectedQuotaProvider) ?? 0
+        }
+    }
+    @Published var syncCodexQuota: Bool {
+        didSet { quotaSettingChanged(.codex, syncCodexQuota, key: PrefKey.syncCodexQuota) }
+    }
+    @Published var syncClaudeQuota: Bool {
+        didSet { quotaSettingChanged(.claudeCode, syncClaudeQuota, key: PrefKey.syncClaudeQuota) }
+    }
+    @Published var syncDeepSeekQuota: Bool {
+        didSet { quotaSettingChanged(.deepseekHarness, syncDeepSeekQuota, key: PrefKey.syncDeepSeekQuota) }
+    }
     @Published var monitorAntigravity: Bool {
         didSet {
             defaults.set(monitorAntigravity, forKey: PrefKey.monitorAntigravity)
@@ -62,19 +102,11 @@ final class AppState: ObservableObject {
         }
     }
     @Published var monitorAgyQuota: Bool {
-        didSet {
-            defaults.set(monitorAgyQuota, forKey: PrefKey.monitorAgyQuota)
-            if monitorAgyQuota {
-                onRequestQuotaRefresh?()
-            } else {
-                officialQuota = nil
-                refreshDisplayedQuota()
-            }
-        }
+        didSet { quotaSettingChanged(.antigravity, monitorAgyQuota, key: PrefKey.monitorAgyQuota) }
     }
     @Published var monitorClaudeLocal: Bool {
         didSet {
-            defaults.set(monitorClaudeLocal, forKey: PrefKey.monitorClaudeLocal)
+            quotaSettingChanged(.claudeCode, monitorClaudeLocal, key: PrefKey.monitorClaudeLocal)
             if !monitorClaudeLocal {
                 liveClaudeSessions.removeAll()
                 lastScan[.claudeCode] = nil
@@ -84,7 +116,7 @@ final class AppState: ObservableObject {
     }
     @Published var monitorCodexLocal: Bool {
         didSet {
-            defaults.set(monitorCodexLocal, forKey: PrefKey.monitorCodexLocal)
+            quotaSettingChanged(.codex, monitorCodexLocal, key: PrefKey.monitorCodexLocal)
             if !monitorCodexLocal {
                 liveCodexSessions.removeAll()
                 lastScan[.codex] = nil
@@ -94,7 +126,7 @@ final class AppState: ObservableObject {
     }
     @Published var monitorDeepSeek: Bool {
         didSet {
-            defaults.set(monitorDeepSeek, forKey: PrefKey.monitorDeepSeek)
+            quotaSettingChanged(.deepseekHarness, monitorDeepSeek, key: PrefKey.monitorDeepSeek)
             if !monitorDeepSeek {
                 liveDeepSeekSessions.removeAll()
                 lastScan[.deepseekHarness] = nil
@@ -135,7 +167,12 @@ final class AppState: ObservableObject {
     @Published var selectedSessionId: String? = ""
     @Published private(set) var pendingApprovals: [PendingApproval] = []
     @Published private(set) var selectedApprovalIndex: Int = 0
-    @Published var quota: QuotaSnapshot = .initial
+    static let quotaProviders: [AgentSource] = [.antigravity, .codex, .claudeCode, .deepseekHarness]
+    @Published private(set) var quota: QuotaSnapshot = .initial
+    @Published private(set) var quotasByProvider: [AgentSource: QuotaSnapshot] = [:]
+    @Published private(set) var quotaCarouselIndex = 0
+    var isHoveringQuotaCarousel = false
+    private var carouselTask: Task<Void, Never>?
     @Published var serverRunning: Bool = false
     @Published var lastToastMessage: String?
     @Published var activePeekEvent: PeekEvent?
@@ -144,6 +181,8 @@ final class AppState: ObservableObject {
 
     // Callback hooked by NotchWindowController to trigger 10s auto-expand & refold
     var onRequestAutoExpand: ((TimeInterval) -> Void)?
+    var onRequestCollapse: (() -> Void)?
+    var onQuotaAccessChanged: ((AgentSource) -> Void)?
     var onRequestQuotaRefresh: (() -> Void)?
     var onRequestQuotaDebouncedRefresh: (() -> Void)?
 
@@ -164,8 +203,11 @@ final class AppState: ObservableObject {
     }
     private var lastScan: [AgentSource: [String: Signal]] = [:]
     private var localQuota: QuotaSnapshot?
-    private var officialQuota: QuotaSnapshot?
-    private var customQuota: QuotaSnapshot?
+    private var subscriptions: [AgentSource: QuotaSnapshot] = [:]
+    private var customQuotas: [AgentSource: QuotaSnapshot] = [:]
+    private var pushedProvider: AgentSource?
+    private var observedLiveHooks: Set<String> = []
+    private var closedClaudeSessions: [String: Date] = [:]
     private let defaults: UserDefaults
 
     private var toastTask: Task<Void, Never>?
@@ -202,6 +244,13 @@ final class AppState: ObservableObject {
         SoundService.shared.theme = initialTheme
         self.showQuotaRemaining = defaults.bool(forKey: PrefKey.showQuotaRemaining)
 
+        let savedProvider = AgentSource(rawValue: defaults.string(forKey: PrefKey.selectedQuotaProvider) ?? "")
+        self.selectedQuotaProvider = savedProvider.flatMap { Self.quotaProviders.contains($0) ? $0 : nil } ?? .antigravity
+        self.inferReplyQuestions = defaults.bool(forKey: PrefKey.inferReplyQuestions)
+        self.sortSessionsByRecency = defaults.bool(forKey: PrefKey.sortSessionsByRecency)
+        self.syncClaudeQuota = defaults.bool(forKey: PrefKey.syncClaudeQuota)
+        self.syncCodexQuota = defaults.bool(forKey: PrefKey.syncCodexQuota)
+        self.syncDeepSeekQuota = defaults.bool(forKey: PrefKey.syncDeepSeekQuota)
         self.monitorAgyQuota = defaults.bool(forKey: PrefKey.monitorAgyQuota)
         self.monitorAntigravity = defaults.bool(forKey: PrefKey.monitorAntigravity)
         self.monitorClaudeLocal = defaults.bool(forKey: PrefKey.monitorClaudeLocal)
@@ -249,12 +298,26 @@ final class AppState: ObservableObject {
     private func hasClaudeHook(_ session: AgentSession) -> Bool {
         guard session.id.hasPrefix("cc-local-") else { return false }
         let raw = String(session.id.dropFirst("cc-local-".count))
+        if let closedAt = closedClaudeSessions[raw], session.updatedAt <= closedAt { return true }
         return webhookSessions["claude-" + raw] != nil
     }
 
     func rebuildSessionList() {
         var combined: [AgentSession] = []
-        combined.append(contentsOf: webhookSessions.values)
+        for var session in webhookSessions.values {
+            // Hooks own live state, but the matching local log may know the exact desktop or terminal.
+            if monitorClaudeLocal, session.id.hasPrefix("claude-") {
+                let localID = "cc-local-" + session.id.dropFirst("claude-".count)
+                if let local = liveClaudeSessions.first(where: { $0.id == localID }) {
+                    session.jumpTargetApp = local.jumpTargetApp
+                    session.jumpWindowHint = local.jumpWindowHint ?? session.jumpWindowHint
+                    session.nativeSessionId = local.nativeSessionId
+                    session.deepLinkURL = local.deepLinkURL
+                    session.jumpTTY = local.jumpTTY
+                }
+            }
+            combined.append(session)
+        }
         if monitorAntigravity {
             combined.append(contentsOf: liveAntigravitySessions)
         }
@@ -271,7 +334,11 @@ final class AppState: ObservableObject {
             combined.append(contentsOf: liveITermSessions)
         }
 
-        combined.sort { $0.precedes($1) }
+        if sortSessionsByRecency {
+            combined.sort { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
+        } else {
+            combined.sort { $0.precedes($1) }
+        }
         if combined != sessions { sessions = combined }
         if let sel = selectedSessionId, !sel.isEmpty, !sessions.contains(where: { $0.id == sel }) {
             selectedSessionId = ""
@@ -350,7 +417,7 @@ final class AppState: ObservableObject {
                 }
             }
             if soundEnabled { SoundService.shared.playTaskCompleted() }
-            if monitorAgyQuota && session.source == .antigravity {
+            if Self.quotaProviders.contains(session.source) {
                 onRequestQuotaDebouncedRefresh?()
             }
             triggerAutoExpand(
@@ -401,6 +468,8 @@ final class AppState: ObservableObject {
         rebuildSessionList()
     }
 
+    func webhookSession(id: String) -> AgentSession? { webhookSessions[id] }
+
     func upsertWebhookSession(_ value: AgentSession, notify: Bool = true) {
         var session = value
         let previous = webhookSessions[session.id]
@@ -429,7 +498,10 @@ final class AppState: ObservableObject {
             let pinned = Set(pendingApprovals.map(\.sessionId))
             let oldest = webhookSessions.values.filter { $0.id != session.id && !pinned.contains($0.id) }
                 .min { $0.updatedAt < $1.updatedAt }
-            if let oldest { webhookSessions[oldest.id] = nil }
+            if let oldest {
+                webhookSessions[oldest.id] = nil
+                observedLiveHooks.remove(oldest.id)
+            }
         }
         rebuildSessionList()
         guard notify else { return }
@@ -440,22 +512,164 @@ final class AppState: ObservableObject {
         }
     }
 
+    func removeWebhookSession(id: String, now: Date = Date()) {
+        webhookSessions[id] = nil
+        observedLiveHooks.remove(id)
+        if id.hasPrefix("claude-") {
+            let raw = String(id.dropFirst("claude-".count))
+            closedClaudeSessions[raw] = now
+            // Prevent an old local log from resurrecting a closed hook in the next poll.
+            if closedClaudeSessions.count > 100, let oldest = closedClaudeSessions.min(by: { $0.value < $1.value }) {
+                closedClaudeSessions[oldest.key] = nil
+            }
+        }
+        for approval in pendingApprovals where approval.sessionId == id {
+            removeApproval(id: approval.id, decision: .deny)
+        }
+        rebuildSessionList()
+    }
+
+    func pruneDeadWebhookSessions(liveness: AgentLivenessSnapshot, now: Date) {
+        let pending = Set(pendingApprovals.map(\.sessionId))
+        for (id, session) in webhookSessions {
+            guard liveness.inspectedSources.contains(session.source) else { continue }
+            let alive: Bool
+            switch session.source {
+            case .claudeCode:
+                guard monitorClaudeLocal else { continue }
+                let raw = id.hasPrefix("claude-") ? String(id.dropFirst("claude-".count)) : id
+                if liveness.liveClaudeCliSessionIds.contains(raw) {
+                    observedLiveHooks.insert(id)
+                    continue
+                }
+                guard liveness.isClaudeRegistryComplete else { continue }
+                alive = liveness.isClaudeDesktopRunning ||
+                    (liveness.hasRunningClaudeCLI && !observedLiveHooks.contains(id))
+            case .codex:
+                guard monitorCodexLocal else { continue }
+                alive = liveness.hasRunningCodexTUI || liveness.hasRunningCodexExec ||
+                    liveness.isCodexDesktopRunning || liveness.isVSCodeOrCursorRunning ||
+                    liveness.isChatGPTRunning || liveness.lockedCodexThreadIds.contains(id)
+                if liveness.lockedCodexThreadIds.contains(id) { observedLiveHooks.insert(id) }
+            default: continue
+            }
+            // Generic webhooks may represent a remote client with no local process.
+            guard !alive, id.hasPrefix("claude-") || observedLiveHooks.contains(id),
+                  !pending.contains(id), now.timeIntervalSince(session.updatedAt) > 15 else { continue }
+            removeWebhookSession(id: id, now: now)
+        }
+    }
+
+    // MARK: - Provider-specific subscription, local and explicit push data
+
+    func quotaAccess(for provider: AgentSource) -> QuotaAccess {
+        switch provider {
+        case .antigravity: return QuotaAccess(remote: monitorAgyQuota, local: false)
+        case .codex: return QuotaAccess(remote: syncCodexQuota, local: monitorCodexLocal)
+        case .claudeCode: return QuotaAccess(remote: syncClaudeQuota, local: monitorClaudeLocal)
+        case .deepseekHarness: return QuotaAccess(remote: syncDeepSeekQuota, local: monitorDeepSeek)
+        default: return QuotaAccess(remote: false, local: false)
+        }
+    }
+
+    private func quotaSettingChanged(_ provider: AgentSource, _ value: Bool, key: String) {
+        defaults.set(value, forKey: key)
+        subscriptions[provider] = nil
+        refreshDisplayedQuota()
+        onQuotaAccessChanged?(provider)
+    }
+
     func updateQuota(_ newQuota: QuotaSnapshot) {
-        customQuota = newQuota
+        customQuotas[newQuota.provider] = newQuota
+        pushedProvider = newQuota.provider
         refreshDisplayedQuota()
     }
 
     func updateAgyQuota(_ snapshot: QuotaSnapshot?) {
         guard monitorAgyQuota else { return }
-        officialQuota = snapshot
-        // An explicit push lasts until the next successful official refresh.
-        if snapshot != nil { customQuota = nil }
+        updateSubscription(.antigravity, snapshot: snapshot)
+    }
+
+    func updateSubscription(_ provider: AgentSource, snapshot: QuotaSnapshot?) {
+        let access = quotaAccess(for: provider)
+        if let snapshot {
+            guard snapshot.provider == provider, snapshot.isOfficial ? access.remote : access.local || access.remote else { return }
+            if snapshot.isOfficial {
+                customQuotas[provider] = nil
+                if pushedProvider == provider { pushedProvider = nil }
+            }
+        }
+        subscriptions[provider] = snapshot
         refreshDisplayedQuota()
     }
 
     private func refreshDisplayedQuota() {
-        let next = customQuota ?? officialQuota ?? localQuota ?? .initial
+        var all = subscriptions
+        if all[.antigravity] == nil { all[.antigravity] = localQuota }
+        all.merge(customQuotas) { _, pushed in pushed }
+        if all != quotasByProvider {
+            let previous = carouselQuotaProviders
+            let current = currentCarouselQuotaProvider
+            quotasByProvider = all
+            if previous != carouselQuotaProviders {
+                let preferred = previous.contains(selectedQuotaProvider) ? current : selectedQuotaProvider
+                quotaCarouselIndex = carouselQuotaProviders.firstIndex(of: preferred)
+                    ?? carouselQuotaProviders.firstIndex(of: current) ?? 0
+                scheduleQuotaCarousel()
+            }
+        }
+        let firstAvailable = availableQuotaProviders.compactMap { all[$0] }.first { $0.hasReadout }
+        let selected = all[selectedQuotaProvider].flatMap { $0.hasReadout ? $0 : nil }
+        let next = pushedProvider.flatMap { all[$0] } ?? selected ?? firstAvailable ?? all[selectedQuotaProvider] ?? .initial
         if quota != next { quota = next }
+    }
+
+    var availableQuotaProviders: [AgentSource] {
+        Self.quotaProviders + [.webhook, .iTerm2].filter { quotasByProvider[$0] != nil }
+    }
+
+    func quotaSnapshot(for provider: AgentSource) -> QuotaSnapshot {
+        if let snapshot = quotasByProvider[provider] { return snapshot }
+        var empty = QuotaSnapshot.placeholder(for: provider)
+        let access = quotaAccess(for: provider)
+        if !access.local && !access.remote {
+            empty.statusNote = "额度同步已关闭，可在设置中开启"
+        } else if !isRefreshingQuota {
+            empty.statusNote = "暂无可用额度数据"
+        }
+        return empty
+    }
+
+    var carouselQuotaProviders: [AgentSource] {
+        Self.quotaProviders.filter { quotasByProvider[$0]?.isOfficial == true }
+    }
+
+    var currentCarouselQuotaProvider: AgentSource {
+        if showUsageDetail { return selectedQuotaProvider }
+        if let pushedProvider { return pushedProvider }
+        let eligible = carouselQuotaProviders
+        guard !eligible.isEmpty else { return quota.provider }
+        return eligible[quotaCarouselIndex % eligible.count]
+    }
+
+    private func scheduleQuotaCarousel() {
+        carouselTask?.cancel()
+        carouselTask = nil
+        guard isExpanded, carouselQuotaProviders.count > 1 else { return }
+        carouselTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 3_500_000_000) } catch { return }
+                guard let self else { return }
+                self.advanceQuotaCarousel()
+            }
+        }
+    }
+
+    func advanceQuotaCarousel() {
+        let count = carouselQuotaProviders.count
+        guard isExpanded, !showUsageDetail, !showSettings, !isHoveringQuotaCarousel,
+              pushedProvider == nil, count > 1 else { return }
+        quotaCarouselIndex = (quotaCarouselIndex + 1) % count
     }
 
     // MARK: - Approval Queue Management
@@ -548,14 +762,14 @@ final class AppState: ObservableObject {
     // MARK: - Window Jump, Toast & 10s Auto-Expand
 
     func jumpToSession(_ session: AgentSession) {
-        let ok = WindowJumpService.shared.jump(
-            appName: session.jumpTargetApp,
-            windowHint: session.jumpWindowHint ?? session.title
-        )
-        if ok {
-            showToast("已跳转至 \(session.jumpTargetApp)")
-        } else {
-            showToast("未找到运行中的 \(session.jumpTargetApp)")
+        let visibleApproval = activeApproval
+        WindowJumpService.shared.jump(to: session) { [weak self] result in
+            guard let self else { return }
+            self.showToast(result.message)
+            guard self.activeApproval == visibleApproval, !self.showSettings, !self.showUsageDetail else { return }
+            if result.focusedExactSession || (result.activatedApp && !result.needsAccessibilityPermission) {
+                self.onRequestCollapse?()
+            }
         }
     }
 

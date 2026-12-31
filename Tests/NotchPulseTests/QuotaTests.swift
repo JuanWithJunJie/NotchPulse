@@ -5,7 +5,7 @@ import XCTest
 final class QuotaTests: XCTestCase {
     private func parse(_ buckets: String) -> QuotaSnapshot? {
         let json = #"{"command":{"data":{"groups":[{"name":"Gemini","buckets":[\#(buckets)]}]}}}"#
-        return AgyQuotaService(state: nil).parseUsageJSON(Data(json.utf8))
+        return AgyQuotaService().parseUsageJSON(Data(json.utf8))
     }
 
     func testMissingQuotaIsNotFullOrCopiedFromTheOtherWindow() throws {

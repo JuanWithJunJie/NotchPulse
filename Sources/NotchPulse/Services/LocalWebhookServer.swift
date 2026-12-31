@@ -78,7 +78,23 @@ final class LocalWebhookServer {
                     "title": s.title,
                     "source": s.source.rawValue,
                     "state": s.state.rawValue,
-                    "eventToken": s.eventToken ?? ""
+                    "eventToken": s.eventToken ?? "",
+                    "jumpTargetApp": s.jumpTargetApp,
+                    "nativeSessionId": s.nativeSessionId ?? "",
+                    "jumpTTY": s.jumpTTY ?? "",
+                    "deepLinkURL": s.deepLinkURL ?? "",
+                    "updatedAt": Int(exactly: s.updatedAt.timeIntervalSince1970.rounded(.down)) ?? 0,
+                    "recency": s.recencyText
+                ]
+            }
+            var quotas: [String: [String: Any]] = [:]
+            for (provider, q) in state.quotasByProvider {
+                quotas[provider.rawValue] = [
+                    "source": q.sourceLabel, "planBadge": q.planBadge ?? "", "isOfficial": q.isOfficial,
+                    "shortLabel": q.shortWindow.label, "shortValue": q.shortWindow.displayValue,
+                    "shortReset": q.shortWindow.resetCountdown,
+                    "longLabel": q.longWindow.label, "longValue": q.longWindow.displayValue,
+                    "longReset": q.longWindow.resetCountdown, "statusNote": q.statusNote ?? ""
                 ]
             }
             let response: [String: Any] = [
@@ -90,7 +106,15 @@ final class LocalWebhookServer {
                 "soundTheme": state.soundTheme.rawValue,
                 "lastSound": SoundService.shared.lastPlayedDescription,
                 "lastTransition": state.lastTransitionLog,
+                "accessibilityTrusted": WindowJumpService.shared.isAccessibilityTrusted,
+                "isExpanded": state.isExpanded,
+                "selectedQuotaProvider": state.selectedQuotaProvider.rawValue,
+                "carouselQuotaProviders": state.carouselQuotaProviders.map(\.rawValue),
+                "carouselCurrentProvider": state.currentCarouselQuotaProvider.rawValue,
+                "quotaCarouselIndex": state.quotaCarouselIndex,
+                "quotas": quotas,
                 "quota": [
+                    "provider": state.quota.provider.rawValue,
                     "source": state.quota.sourceLabel,
                     "5h": state.quota.shortWindow.displayValue,
                     "7d": state.quota.longWindow.displayValue
@@ -123,7 +147,8 @@ final class LocalWebhookServer {
         let sessionId, id, title, source, secondaryBadge, terminal: String?
         let prompt, promptPreview, action, currentAction, pendingHumanPrompt: String?
         let jumpTargetApp, jumpWindowHint: String?
-        let state: SessionActivityState?
+        let state: String?
+        let closed: Bool?
         let tasks: [Step]?
         let approval: Approval?
     }
@@ -150,6 +175,24 @@ final class LocalWebhookServer {
             return
         }
 
+        let closing = ["closed", "ended", "session_end", "sessionend", "terminated"]
+            .contains(event.state?.lowercased() ?? "")
+        let activity = event.state.flatMap(SessionActivityState.init(rawValue:))
+        guard event.state == nil || closing || activity != nil else {
+            client.send("400 Bad Request", ["error": "Unknown session state"])
+            return
+        }
+        if closing || event.closed == true {
+            guard event.approval == nil, event.id != nil || event.sessionId != nil,
+                  event.id == nil || event.sessionId == nil || event.id == event.sessionId else {
+                client.send("400 Bad Request", ["error": "Closing requires one explicit session ID and no approval"])
+                return
+            }
+            state.removeWebhookSession(id: sessionId)
+            client.send(["ok": true, "sessionId": sessionId, "closed": true])
+            return
+        }
+
         let tasks = steps.enumerated().map { index, item in
             TaskStep(id: "\(sessionId)-task-\(index)", title: item.title,
                      status: TaskStepStatus(rawStatus: item.status ?? "pending"))
@@ -164,7 +207,7 @@ final class LocalWebhookServer {
             currentAction: event.action ?? event.currentAction ?? "",
             pendingHumanPrompt: event.pendingHumanPrompt,
             tasks: tasks,
-            state: event.state ?? .running,
+            state: activity ?? .running,
             startedAt: Date(),
             updatedAt: Date(),
             jumpTargetApp: jumpApp,
@@ -195,13 +238,18 @@ final class LocalWebhookServer {
             return
         }
         let sessionId = "claude-" + rawID
+        if eventName == "SessionEnd" {
+            state.removeWebhookSession(id: sessionId)
+            client.send(["ok": true, "closed": true])
+            return
+        }
         let cwd = json["cwd"] as? String ?? ""
         let folderName = cwd.isEmpty ? "Claude Code" : URL(fileURLWithPath: cwd).lastPathComponent
         let toolName = json["tool_name"] as? String ?? ""
         let callID = json["tool_use_id"] as? String
         let toolInput = json["tool_input"] as? [String: Any] ?? [:]
 
-        var existing = state.sessions.first(where: { $0.id == sessionId }) ?? AgentSession(
+        var existing = state.webhookSession(id: sessionId) ?? AgentSession(
             id: sessionId,
             title: folderName,
             source: .claudeCode,
@@ -214,7 +262,8 @@ final class LocalWebhookServer {
             startedAt: Date(),
             updatedAt: Date(),
             jumpTargetApp: "iTerm2",
-            jumpWindowHint: folderName
+            jumpWindowHint: folderName,
+            nativeSessionId: rawID
         )
 
         existing.updatedAt = Date()
@@ -301,7 +350,7 @@ final class LocalWebhookServer {
                 title: "审批请求 · \(folderName)",
                 detail: detail.isEmpty ? "允许 Claude Code 执行 \(toolName)？" : detail,
                 toolName: toolName,
-                targetApp: "iTerm2"
+                targetApp: nil
             )
             enqueue(approval, session: existing, client: client, wait: true, claude: true)
             return
@@ -309,7 +358,7 @@ final class LocalWebhookServer {
         case "Stop":
             existing.state = .completed
             existing.currentAction = "本轮任务已完成"
-        case "SessionEnd", "Interrupt":
+        case "Interrupt":
             existing.state = .idle
             existing.currentAction = "会话已停止"
         case "StopFailure":

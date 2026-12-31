@@ -227,4 +227,69 @@ final class WebhookTests: XCTestCase {
         XCTAssertEqual(request.first?["command"] as? String, #"NOTCHPULSE_PORT=54321 '/A B/it'\''s "local".sh'"#)
         XCTAssertGreaterThan(try XCTUnwrap(request.first?["timeout"] as? Int), 125)
     }
+
+    func testCloseAliasesRespectReservedIDsAndReturnOneDenial() async throws {
+        let state = makeState()
+        let server = try await start(state)
+        defer { server.stop() }
+        let port = try XCTUnwrap(server.listeningPort)
+        let first = Task {
+            try await request(port, "api/event", body: #"{"id":"alpha","approval":{"id":"a","wait":true}}"#)
+        }
+        try await waitUntil { state.activeApproval != nil }
+        for body in [#"{"id":"claude-x","closed":true}"#, #"{"closed":true}"#,
+                     #"{"id":"alpha","state":"closed","approval":{}}"#, #"{"id":"alpha","closed":1}"#,
+                     #"{"id":"beta","sessionId":"alpha","closed":true}"#] {
+            _ = try await request(port, "api/event", body: body, status: 400)
+        }
+        XCTAssertEqual(state.activeApproval?.id, "a")
+        let result = try await request(port, "api/event", body: #"{"id":"alpha","closed":true}"#)
+        XCTAssertEqual(result["closed"] as? Bool, true)
+        let decision = try await first.value
+        XCTAssertEqual(decision["decision"] as? String, "deny")
+        XCTAssertNil(state.activeApproval)
+        for alias in ["closed", "ended", "session_end", "SessionEnd", "terminated"] {
+            _ = try await request(port, "api/event", body: #"{"sessionId":"beta"}"#)
+            _ = try await request(port, "api/event", body: #"{"sessionId":"beta","state":"\#(alias)"}"#)
+            XCTAssertTrue(state.sessions.isEmpty)
+        }
+    }
+
+    func testClaudeStopFinishesButSessionEndRemovesAndDeniesPending() async throws {
+        let state = makeState()
+        let server = try await start(state)
+        defer { server.stop() }
+        let port = try XCTUnwrap(server.listeningPort)
+        _ = try await request(port, "api/claude-hook", body: #"{"session_id":"abc","hook_event_name":"Stop"}"#)
+        XCTAssertEqual(state.sessions.first?.state, .completed)
+        let pending = Task {
+            try await request(port, "api/claude-hook", body: #"{"session_id":"abc","hook_event_name":"PermissionRequest","tool_name":"Read","tool_input":{"file_path":"fixture"}}"#)
+        }
+        try await waitUntil { state.activeApproval != nil }
+        _ = try await request(port, "api/claude-hook", body: #"{"session_id":"abc","hook_event_name":"SessionEnd"}"#)
+        let result = try await pending.value
+        let output = try XCTUnwrap(result["hookSpecificOutput"] as? [String: Any])
+        XCTAssertEqual((output["decision"] as? [String: String])?["behavior"], "deny")
+        XCTAssertTrue(state.sessions.isEmpty)
+        XCTAssertTrue(state.pendingApprovals.isEmpty)
+    }
+
+    func testStatusIncludesPerProviderSummariesAndHealthRemainsMinimal() async throws {
+        let state = makeState()
+        let server = try await start(state)
+        defer { server.stop() }
+        let port = try XCTUnwrap(server.listeningPort)
+        _ = try await request(port, "api/quota", body: #"{"percent5h":15,"percent7d":42}"#)
+        _ = try await request(port, "api/quota", body: #"{"percent5h":20,"percent7d":75,"provider":"Codex"}"#)
+        let health = try await request(port, "health")
+        XCTAssertEqual(health as? [String: Bool], ["ok": true])
+        let result = try await request(port, "api/status")
+        let map = try XCTUnwrap(result["quotas"] as? [String: [String: Any]])
+        XCTAssertEqual(map["Codex"]?["shortValue"] as? String, "80%")
+        XCTAssertEqual(map["Webhook"]?["longValue"] as? String, "58%")
+        XCTAssertEqual(result["carouselCurrentProvider"] as? String, "Codex")
+        XCTAssertEqual(result["carouselQuotaProviders"] as? [String], [])
+        XCTAssertEqual(result["port"] as? Int, Int(port))
+        XCTAssertNotNil(result["accessibilityTrusted"])
+    }
 }

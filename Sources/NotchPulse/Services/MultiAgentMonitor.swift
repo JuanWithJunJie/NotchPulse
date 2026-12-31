@@ -22,12 +22,16 @@ final class MultiAgentMonitor {
         var aborted: Bool = false
         var turnOpen: Bool
         var eventSeq: String
+        var sourceHint: String = ""
+        var originatorHint: String = ""
     }
 
     private var claudeCache: [String: CachedFile] = [:]
     private var codexCache: [String: CachedFile] = [:]
     private var deepseekCache: [String: CachedFile] = [:]
+    private var inferQuestions = false
     private var iTermTimer: DispatchSourceTimer?
+    private var lastInventory: (sources: Set<AgentSource>, time: Date, snapshot: AgentLivenessSnapshot)?
 
     private static let zstdPath: String? = {
         for candidate in ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd"] {
@@ -76,25 +80,41 @@ final class MultiAgentMonitor {
         let cutoff = now.addingTimeInterval(-24 * 3600)
         let enabled = DispatchQueue.main.sync {
             (deepSeek: state?.monitorDeepSeek == true, codex: state?.monitorCodexLocal == true,
-             claude: state?.monitorClaudeLocal == true)
+             claude: state?.monitorClaudeLocal == true, infer: state?.inferReplyQuestions == true)
         }
+        inferQuestions = enabled.infer
+        var sources: Set<AgentSource> = []
+        if enabled.deepSeek { sources.insert(.deepseekHarness) }
+        if enabled.codex { sources.insert(.codex) }
+        if enabled.claude { sources.insert(.claudeCode) }
+        let liveness: AgentLivenessSnapshot
+        if let prior = lastInventory, prior.sources == sources, (0..<6).contains(now.timeIntervalSince(prior.time)) {
+            liveness = prior.snapshot
+        } else {
+            liveness = SessionLivenessService.captureSnapshot(home: home, sources: sources)
+            lastInventory = (sources, now, liveness)
+            Task { @MainActor [weak self] in
+                self?.state?.pruneDeadWebhookSessions(liveness: liveness, now: now)
+            }
+        }
+
         if enabled.deepSeek {
             deepseekCache = deepseekCache.filter { $0.value.modDate >= cutoff }
-            let sessions = scanDeepSeekHarness(home: home, now: now)
+            let sessions = scanDeepSeekHarness(home: home, now: now, liveness: liveness)
             Task { @MainActor [weak self] in self?.state?.updateDeepSeekSessions(sessions) }
         } else {
             deepseekCache.removeAll()
         }
         if enabled.codex {
             codexCache = codexCache.filter { $0.value.modDate >= cutoff }
-            let sessions = scanCodexLocal(home: home, now: now)
+            let sessions = scanCodexLocal(home: home, now: now, liveness: liveness)
             Task { @MainActor [weak self] in self?.state?.updateCodexLocalSessions(sessions) }
         } else {
             codexCache.removeAll()
         }
         if enabled.claude {
             claudeCache = claudeCache.filter { $0.value.modDate >= cutoff }
-            let sessions = scanClaudeLocal(home: home, now: now)
+            let sessions = scanClaudeLocal(home: home, now: now, liveness: liveness)
             Task { @MainActor [weak self] in self?.state?.updateClaudeLocalSessions(sessions) }
         } else {
             claudeCache.removeAll()
@@ -103,12 +123,15 @@ final class MultiAgentMonitor {
 
     // MARK: - 1. Claude Code (~/.claude/projects/*/*.jsonl + Claude Desktop claude-code-sessions)
 
-    func scanClaudeLocal(home: URL, now: Date) -> [AgentSession] {
+    func scanClaudeLocal(home: URL, now: Date, liveness: AgentLivenessSnapshot = .init()) -> [AgentSession] {
+        let inspected = liveness.inspectedSources.contains(.claudeCode)
         let projectsDir = home.appendingPathComponent(".claude/projects", isDirectory: true)
         let activeCutoff = now.addingTimeInterval(-24 * 3600)
 
-        // Optional metadata enrichment from Claude Desktop's built-in Claude Code sessions
-        let desktopMetaByCliId = loadClaudeDesktopMetadata(home: home, activeCutoff: activeCutoff)
+        // Only treat Claude Desktop's built-in Claude Code sessions as open when Claude.app is actually running.
+        let desktopMetaByCliId = !inspected || liveness.isClaudeDesktopRunning
+            ? loadClaudeDesktopMetadata(home: home, activeCutoff: activeCutoff)
+            : [:]
 
         var results: [AgentSession] = []
 
@@ -125,10 +148,25 @@ final class MultiAgentMonitor {
                 ) else { continue }
 
                 for file in files where file.pathExtension == "jsonl" {
+                    let convId = file.deletingPathExtension().lastPathComponent
+                    let isLiveCliByRegistry = liveness.liveClaudeCliSessionIds.contains(convId)
+                    let desktopMeta = desktopMetaByCliId[convId]
+                    let isLiveDesktop = (!inspected || liveness.isClaudeDesktopRunning) && desktopMeta != nil
+
+                    // Fast pre-filter before reading file contents:
+                    // If Claude CLI is using ~/.claude/sessions/<pid>.json, only live registry IDs or live Desktop sessions qualify.
+                    // When a CLI process is running without a registry entry (e.g., older CLI or `claude -p`), inspect only very recent files.
                     guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
                           let modDate = attrs[.modificationDate] as? Date,
-                          let size = attrs[.size] as? UInt64,
-                          modDate >= activeCutoff else { continue }
+                          let size = attrs[.size] as? UInt64 else { continue }
+
+                    // Give fresh local activity time to register before a negative snapshot can hide it.
+                    let isRecent = now.timeIntervalSince(modDate) < 90
+                    let canFallbackCli = liveness.hasRunningClaudeCLI &&
+                        (liveness.liveClaudeCliSessionIds.isEmpty || !liveness.isClaudeRegistryComplete) &&
+                        (liveness.earliestClaudeCliStart.map { modDate >= $0.addingTimeInterval(-10) } ?? true)
+                    guard !inspected || isRecent || isLiveCliByRegistry || isLiveDesktop || canFallbackCli else { continue }
+                    guard isLiveCliByRegistry || modDate >= activeCutoff else { continue }
 
                     let key = file.path
                     let parsed: CachedFile
@@ -139,7 +177,7 @@ final class MultiAgentMonitor {
                         projFolder: projDir.lastPathComponent,
                         modDate: modDate,
                         size: size,
-                        desktopMeta: desktopMetaByCliId[file.deletingPathExtension().lastPathComponent]
+                        desktopMeta: desktopMeta
                     ) {
                         claudeCache[key] = fresh
                         parsed = fresh
@@ -147,8 +185,23 @@ final class MultiAgentMonitor {
                         continue
                     }
 
-                    var live = parsed.session
+                    // For fallback CLI mode without PID registry, avoid resurrecting stale completed turns from before launch.
                     let age = now.timeIntervalSince(modDate)
+                    var live = parsed.session
+                    live.nativeSessionId = convId
+                    if isLiveDesktop, let desktopMeta {
+                        live.jumpTargetApp = "Claude"
+                        if !desktopMeta.title.isEmpty { live.title = desktopMeta.title }
+                        live.jumpWindowHint = live.title
+                        if Self.isNativeID(desktopMeta.desktopSessionId) {
+                            live.deepLinkURL = "claude://code/continue?session=\(desktopMeta.desktopSessionId)"
+                        }
+                        live.jumpTTY = nil
+                    } else {
+                        live.jumpTargetApp = "iTerm2"
+                        live.jumpTTY = liveness.claudeCliTTYBySessionId[convId]
+                        live.deepLinkURL = nil
+                    }
                     if parsed.errorFlag {
                         live.state = .error
                         live.pendingHumanPrompt = nil
@@ -179,10 +232,11 @@ final class MultiAgentMonitor {
             }
         }
 
-        return AgentSession.visibleSessions(results)
+        return AgentSession.visibleSessions(results, inferQuestions: inferQuestions, now: now)
     }
 
     private struct ClaudeDesktopMeta {
+        let desktopSessionId: String
         let title: String
         let cwd: String
         let lastActivityAt: Date
@@ -208,11 +262,19 @@ final class MultiAgentMonitor {
                   (obj["isArchived"] as? Bool) != true,
                   let cliId = obj["cliSessionId"] as? String, !cliId.isEmpty else { continue }
 
+            let desktopSessionId = (obj["sessionId"] as? String)
+                .flatMap { $0.isEmpty ? nil : $0 }
+                ?? fileURL.deletingPathExtension().lastPathComponent
             let title = (obj["title"] as? String) ?? ""
             let cwd = (obj["cwd"] as? String) ?? ""
             let tsMs = obj["lastActivityAt"] as? Double
             let actDate = tsMs.map { Date(timeIntervalSince1970: $0 / 1000.0) } ?? modDate
-            map[cliId] = ClaudeDesktopMeta(title: title, cwd: cwd, lastActivityAt: actDate)
+            map[cliId] = ClaudeDesktopMeta(
+                desktopSessionId: desktopSessionId,
+                title: title,
+                cwd: cwd,
+                lastActivityAt: actDate
+            )
         }
         return map
     }
@@ -430,10 +492,6 @@ final class MultiAgentMonitor {
             }
         }
 
-        if !isApiError && completed && pendingToolWait == nil, let trailingQ = detectTrailingQuestion(in: lastAssistantText) {
-            pendingToolWait = trailingQ
-        }
-
         if lastPrompt.isEmpty && firstPrompt.isEmpty && customTitle.isEmpty && tasks.isEmpty &&
             pendingToolWait == nil && !isApiError && !completed && !turnOpen { return nil }
 
@@ -465,7 +523,8 @@ final class MultiAgentMonitor {
             startedAt: modDate.addingTimeInterval(-120),
             updatedAt: modDate,
             jumpTargetApp: jumpApp,
-            jumpWindowHint: projectName
+            jumpWindowHint: projectName,
+            inferredQuestion: completed ? AgentSession.trailingQuestion(lastAssistantText) : nil
         )
         return CachedFile(
             modDate: modDate,
@@ -481,11 +540,11 @@ final class MultiAgentMonitor {
 
     // MARK: - 2. Codex (~/.codex/sessions/*.jsonl[.zst] + state_5.sqlite & thread_history_1.sqlite)
 
-    func scanCodexLocal(home: URL, now: Date) -> [AgentSession] {
+    func scanCodexLocal(home: URL, now: Date, liveness: AgentLivenessSnapshot = .init()) -> [AgentSession] {
         let activeCutoff = now.addingTimeInterval(-24 * 3600)
         var byThreadId: [String: AgentSession] = [:]
 
-        let index = scanCodexSQLite(home: home, now: now, activeCutoff: activeCutoff)
+        let index = scanCodexSQLite(home: home, now: now, activeCutoff: activeCutoff, liveness: liveness)
 
         // Path A: Scan live/compressed rollout files from today & yesterday
         let sessionsRoot = home.appendingPathComponent(".codex/sessions", isDirectory: true)
@@ -516,8 +575,11 @@ final class MultiAgentMonitor {
                     guard name.hasSuffix(".jsonl") || name.hasSuffix(".jsonl.zst") else { continue }
                     guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
                           let modDate = attrs[.modificationDate] as? Date,
-                          let size = attrs[.size] as? UInt64,
-                          modDate >= activeCutoff else { continue }
+                          let size = attrs[.size] as? UInt64 else { continue }
+
+                    let fileThreadId = extractCodexThreadId(fromFilename: name)
+                    let isLockedByFile = liveness.lockedCodexThreadIds.contains(fileThreadId)
+                    guard isLockedByFile || modDate >= activeCutoff else { continue }
 
                     let key = file.path
                     let parsed: CachedFile
@@ -531,10 +593,35 @@ final class MultiAgentMonitor {
                     }
 
                     var live = parsed.session
-                    // Prefer Codex's official sidebar thread name from state_5.sqlite when available
                     let rawThreadId = live.id.hasPrefix("codex-") ? String(live.id.dropFirst(6)) : live.id
                     guard !index.archived.contains(rawThreadId) else { continue }
-                    if let officialName = index.names[rawThreadId], !officialName.isEmpty {
+                    let dbMeta = index.metadata[rawThreadId]
+                    let effectiveSource = dbMeta.flatMap { $0.source.isEmpty ? nil : $0.source } ?? parsed.sourceHint
+                    let effectiveOriginator = dbMeta.flatMap { $0.originator.isEmpty ? nil : $0.originator } ?? parsed.originatorHint
+
+                    // Only show Codex sessions whose owning client is actually open/live
+                    guard isCodexThreadLive(
+                        threadId: rawThreadId,
+                        source: effectiveSource,
+                        originator: effectiveOriginator,
+                        updatedAt: modDate,
+                        turnOpen: parsed.turnOpen || parsed.waitingPrompt != nil,
+                        now: now,
+                        liveness: liveness
+                    ) else { continue }
+
+                    live.jumpTargetApp = codexJumpApp(forSource: effectiveSource, originator: effectiveOriginator)
+                    live.nativeSessionId = rawThreadId
+                    if (live.jumpTargetApp == "Codex" || live.jumpTargetApp == "ChatGPT"), UUID(uuidString: rawThreadId) != nil {
+                        live.deepLinkURL = "codex://threads/\(rawThreadId)"
+                    } else if live.jumpTargetApp == "iTerm2" {
+                        let folderHint = live.jumpWindowHint ?? ""
+                        live.jumpTTY = liveness.codexTuiTTYByCwd[dbMeta?.cwd ?? ""] ??
+                            liveness.codexTuiTTYByCwd[folderHint] ?? liveness.fallbackCodexTuiTTY
+                    }
+
+                    // Prefer Codex's official sidebar thread name from state_5.sqlite when available
+                    if let officialName = dbMeta?.name, !officialName.isEmpty {
                         live.title = String(officialName.prefix(40))
                     }
                     let age = now.timeIntervalSince(modDate)
@@ -585,7 +672,66 @@ final class MultiAgentMonitor {
             }
         }
 
-        return AgentSession.visibleSessions(Array(byThreadId.values))
+        return AgentSession.visibleSessions(Array(byThreadId.values), inferQuestions: inferQuestions, now: now)
+    }
+
+    private static func isNativeID(_ raw: String) -> Bool {
+        !raw.isEmpty && raw.utf8.count <= 256 && raw.allSatisfy {
+            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
+        }
+    }
+
+    private func isCodexThreadLive(
+        threadId: String,
+        source: String,
+        originator: String,
+        updatedAt: Date,
+        turnOpen: Bool,
+        now: Date,
+        liveness: AgentLivenessSnapshot
+    ) -> Bool {
+        let src = source.lowercased()
+        let orig = originator.lowercased()
+        let age = now.timeIntervalSince(updatedAt)
+        // Writer locks are stronger evidence than guessing the client from a version-dependent origin.
+        if !liveness.inspectedSources.contains(.codex) || liveness.lockedCodexThreadIds.contains(threadId) ||
+            (turnOpen && age < 90) || age < 15 { return true }
+
+        // 1. One-shot `codex exec` (non-interactive CLI): only live while `codex exec` is actively running!
+        if src == "exec" || orig.contains("codex_exec") || orig == "exec" {
+            return liveness.hasRunningCodexExec && turnOpen
+        }
+
+        // 2. Interactive `codex` CLI TUI (note: newer Codex CLI connects to app-server with source="vscode" & originator="codex-tui")
+        if orig.contains("codex-tui") || orig.contains("tui") || orig == "codex_cli_rs" || (src == "cli" && orig.isEmpty) {
+            guard liveness.hasRunningCodexTUI else { return false }
+            if !liveness.lockedCodexThreadIds.isEmpty { return false }
+            if let start = liveness.earliestCodexTuiStart {
+                return updatedAt >= start.addingTimeInterval(-15) || (turnOpen && age < 90)
+            }
+            return turnOpen
+        }
+
+        // 3. Codex Desktop app (`Codex.app`)
+        if orig.contains("codex desktop") || orig.contains("desktop") || src.contains("desktop") || src.contains("app") {
+            return liveness.isCodexDesktopRunning
+        }
+
+        // 4. ChatGPT app custom thread
+        if src.contains("chatgpt") || orig.contains("chatgpt") {
+            return liveness.isChatGPTRunning
+        }
+
+        // 5. VS Code / Cursor extension
+        if src.contains("vscode") || src.contains("cursor") || orig.contains("vscode") || orig.contains("cursor") {
+            if orig.isEmpty {
+                return liveness.isVSCodeOrCursorRunning || liveness.isCodexDesktopRunning
+            }
+            return liveness.isVSCodeOrCursorRunning
+        }
+
+        // Unknown origins can be introduced by newer clients. Keep their recent activity.
+        return age < 300 || liveness.hasRunningCodexTUI || liveness.isCodexDesktopRunning
     }
 
     private func parseCodexTranscript(file: URL, modDate: Date, size: UInt64) -> CachedFile? {
@@ -595,6 +741,7 @@ final class MultiAgentMonitor {
         var threadId = extractCodexThreadId(fromFilename: file.lastPathComponent)
         var cwdName = "Codex"
         var sourceHint = "cli"
+        var originatorHint = ""
         var firstPrompt = ""
         var lastPrompt = ""
         var lastAction = "Codex 会话"
@@ -621,8 +768,9 @@ final class MultiAgentMonitor {
             }
             if let src = payload["source"] as? String, !src.isEmpty {
                 sourceHint = src
-            } else if let orig = payload["originator"] as? String, !orig.isEmpty {
-                sourceHint = orig
+            }
+            if let orig = payload["originator"] as? String, !orig.isEmpty {
+                originatorHint = orig
             }
         }
 
@@ -638,10 +786,10 @@ final class MultiAgentMonitor {
                 switch evType {
                 case "user_message":
                     aborted = false
+                    lastAssistantText = ""
                     waitingPrompt = nil
                     completed = false
                     turnOpen = true
-                    lastAssistantText = ""
                     if let msg = payload["message"] as? String {
                         let clean = cleanOneLine(msg)
                         if !clean.isEmpty {
@@ -651,8 +799,8 @@ final class MultiAgentMonitor {
                     }
                 case "task_started", "turn_started":
                     aborted = false
-                    waitingPrompt = nil
                     lastAssistantText = ""
+                    waitingPrompt = nil
                     turnOpen = true
                     completed = false
                 case "task_complete", "turn_complete":
@@ -748,10 +896,6 @@ final class MultiAgentMonitor {
             }
         }
 
-        if completed && waitingPrompt == nil, let trailingQ = detectTrailingQuestion(in: lastAssistantText) {
-            waitingPrompt = trailingQ
-        }
-
         if lastPrompt.isEmpty && firstPrompt.isEmpty && tasks.isEmpty && waitingPrompt == nil &&
             !completed && !turnOpen && !aborted { return nil }
 
@@ -775,8 +919,9 @@ final class MultiAgentMonitor {
             state: .idle,
             startedAt: modDate.addingTimeInterval(-90),
             updatedAt: modDate,
-            jumpTargetApp: codexJumpApp(forSource: sourceHint),
-            jumpWindowHint: cwdName
+            jumpTargetApp: codexJumpApp(forSource: sourceHint, originator: originatorHint),
+            jumpWindowHint: cwdName,
+            inferredQuestion: completed ? AgentSession.trailingQuestion(lastAssistantText) : nil
         )
         return CachedFile(
             modDate: modDate,
@@ -786,33 +931,31 @@ final class MultiAgentMonitor {
             completedFlag: completed,
             aborted: aborted,
             turnOpen: turnOpen,
-            eventSeq: eventID ?? String(size)
+            eventSeq: eventID ?? String(size),
+            sourceHint: sourceHint,
+            originatorHint: originatorHint
         )
     }
 
     private struct CodexIndex {
-        var names: [String: String] = [:]
+        var metadata: [String: (name: String, source: String, originator: String, cwd: String)] = [:]
         var archived: Set<String> = []
         var sessions: [AgentSession] = []
     }
 
-    private func scanCodexSQLite(home: URL, now: Date, activeCutoff: Date) -> CodexIndex {
+    private func scanCodexSQLite(home: URL, now: Date, activeCutoff: Date, liveness: AgentLivenessSnapshot) -> CodexIndex {
         var index = CodexIndex()
         let statePath = home.appendingPathComponent(".codex/state_5.sqlite").path
-        guard FileManager.default.fileExists(atPath: statePath) else { return index }
-
-        var stateDB: OpaquePointer?
-        guard sqlite3_open_v2(statePath, &stateDB, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
-              let stateDB else {
-            if let stateDB { sqlite3_close(stateDB) }
-            return index
-        }
+        guard let stateDB = SessionLivenessService.openSQLiteReadOnly(path: statePath) else { return index }
         defer { sqlite3_close(stateDB) }
-        sqlite3_busy_timeout(stateDB, 150)
 
         // Some versions store the sidebar title in title alone. Only choose fixed SQL fragments.
         let hasName = sqlite3_table_column_metadata(stateDB, nil, "threads", "name", nil, nil, nil, nil, nil) == SQLITE_OK
         let nameColumn = hasName ? "NULLIF(TRIM(name), '')" : "NULL"
+        let hasOrigin = sqlite3_table_column_metadata(stateDB, nil, "threads", "originator", nil, nil, nil, nil, nil) == SQLITE_OK
+        let originColumn = hasOrigin ? "COALESCE(originator, '')" : "''"
+        let hasArchivedAt = sqlite3_table_column_metadata(stateDB, nil, "threads", "archived_at", nil, nil, nil, nil, nil) == SQLITE_OK
+        let archivedFilter = hasArchivedAt ? "OR archived_at >= ?1" : ""
         let sql = """
         SELECT id,
                COALESCE(\(nameColumn), NULLIF(TRIM(title), ''), ''),
@@ -821,9 +964,10 @@ final class MultiAgentMonitor {
                updated_at,
                COALESCE(source, 'cli'),
                COALESCE(created_at, updated_at),
-               COALESCE(archived, 0)
+               COALESCE(archived, 0),
+               \(originColumn)
         FROM threads
-        WHERE updated_at >= ?
+        WHERE updated_at >= ?1 \(archivedFilter)
         ORDER BY updated_at DESC
         """
 
@@ -845,6 +989,7 @@ final class MultiAgentMonitor {
             let updatedAt: Date
             let createdAt: Date
             let source: String
+            let originator: String
         }
 
         var rows: [ThreadRow] = []
@@ -852,35 +997,28 @@ final class MultiAgentMonitor {
             let id = sqliteString(stmt, 0)
             guard !id.isEmpty else { continue }
             let upd = timestamp(sqlite3_column_int64(stmt, 4))
-            guard upd >= activeCutoff, upd <= now.addingTimeInterval(5) else { continue }
             if sqlite3_column_int(stmt, 7) != 0 {
                 index.archived.insert(id)
                 continue
             }
+            guard upd >= activeCutoff, upd <= now.addingTimeInterval(5) else { continue }
             let title = cleanOneLine(sqliteString(stmt, 1))
-            index.names[id] = title
-            guard rows.count < 6 else { continue }
-            let firstMsg = sqliteString(stmt, 2)
             let cwd = sqliteString(stmt, 3)
             let src = sqliteString(stmt, 5)
+            let orig = sqliteString(stmt, 8)
+            index.metadata[id] = (title, src, orig, cwd)
+            guard rows.count < 12 || liveness.lockedCodexThreadIds.contains(id) else { continue }
+            let firstMsg = sqliteString(stmt, 2)
             let created = sqlite3_column_int64(stmt, 6)
             let crt = created > 0 ? min(timestamp(created), upd) : upd
-            rows.append(ThreadRow(id: id, title: title, firstMsg: firstMsg, cwd: cwd, updatedAt: upd, createdAt: crt, source: src))
+            rows.append(ThreadRow(id: id, title: title, firstMsg: firstMsg, cwd: cwd, updatedAt: upd, createdAt: crt, source: src, originator: orig))
         }
 
         guard !rows.isEmpty else { return index }
 
-        // Enrich latest turn status & last reply from thread_history_1.sqlite if present
+        // Enrich latest turn status & last reply from thread_history_1.sqlite if present (WAL-safe)
         let historyPath = home.appendingPathComponent(".codex/thread_history_1.sqlite").path
-        var histDB: OpaquePointer?
-        if FileManager.default.fileExists(atPath: historyPath) {
-            if sqlite3_open_v2(historyPath, &histDB, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK {
-                sqlite3_busy_timeout(histDB, 150)
-            } else {
-                if let histDB { sqlite3_close(histDB) }
-                histDB = nil
-            }
-        }
+        let histDB = SessionLivenessService.openSQLiteReadOnly(path: historyPath, busyTimeoutMs: 150)
         defer { if let histDB { sqlite3_close(histDB) } }
 
         for r in rows {
@@ -890,9 +1028,10 @@ final class MultiAgentMonitor {
             var promptPreview = cleanOneLine(r.firstMsg)
             var currentAction = "Codex 会话"
             var state: SessionActivityState = .idle
-            var pendingQ: String?
             var eventToken = "cx-sql-\(Int(r.updatedAt.timeIntervalSince1970))"
+            var inferredQuestion: String?
             var latestUpdated = r.updatedAt
+            var turnOpen = false
 
             if let histDB {
                 var turnStmt: OpaquePointer?
@@ -952,17 +1091,13 @@ final class MultiAgentMonitor {
                         let age = now.timeIntervalSince(latestUpdated)
                         switch status {
                         case "inProgress":
+                            turnOpen = true
                             state = age < 300 ? .running : .idle
                             eventToken = "cx-sql-run-\(ord)"
                         case "completed":
-                            if let q = detectTrailingQuestion(in: lastAgentText), age < 6 * 3600 {
-                                state = .waitingApproval
-                                pendingQ = q
-                                eventToken = "cx-sql-wait-\(ord)"
-                            } else {
-                                state = .completed
-                                eventToken = "cx-sql-done-\(ord)"
-                            }
+                            inferredQuestion = AgentSession.trailingQuestion(lastAgentText)
+                            state = .completed
+                            eventToken = "cx-sql-done-\(ord)"
                         case "failed":
                             state = .error
                             eventToken = "cx-sql-err-\(ord)"
@@ -974,6 +1109,22 @@ final class MultiAgentMonitor {
                 }
             }
 
+            guard isCodexThreadLive(
+                threadId: r.id,
+                source: r.source,
+                originator: r.originator,
+                updatedAt: latestUpdated,
+                turnOpen: turnOpen,
+                now: now,
+                liveness: liveness
+            ) else { continue }
+
+            let jumpApp = codexJumpApp(forSource: r.source, originator: r.originator)
+            let codexDeepLink = (jumpApp == "Codex" || jumpApp == "ChatGPT") && UUID(uuidString: r.id) != nil ? "codex://threads/\(r.id)" : nil
+            let codexTTY = (jumpApp == "iTerm2")
+                ? (liveness.codexTuiTTYByCwd[r.cwd] ?? liveness.codexTuiTTYByCwd[cwdName] ?? liveness.fallbackCodexTuiTTY)
+                : nil
+
             index.sessions.append(
                 AgentSession(
                     id: "codex-\(r.id)",
@@ -982,21 +1133,39 @@ final class MultiAgentMonitor {
                     secondaryBadge: nil,
                     promptPreview: promptPreview.isEmpty ? "" : "你: \(promptPreview)",
                     currentAction: currentAction,
-                    pendingHumanPrompt: pendingQ,
+                    pendingHumanPrompt: nil,
                     tasks: [],
                     state: state,
                     startedAt: r.createdAt,
                     updatedAt: latestUpdated,
-                    jumpTargetApp: codexJumpApp(forSource: r.source),
+                    jumpTargetApp: jumpApp,
                     jumpWindowHint: cwdName,
-                    eventToken: eventToken
+                    eventToken: eventToken,
+                    deepLinkURL: codexDeepLink,
+                    jumpTTY: codexTTY,
+                    nativeSessionId: r.id,
+                    inferredQuestion: inferredQuestion
                 )
             )
         }
         return index
     }
 
-    private func codexJumpApp(forSource source: String) -> String {
+    private func codexJumpApp(forSource source: String, originator: String = "") -> String {
+        let orig = originator.lowercased()
+        if orig.contains("codex-tui") || orig.contains("tui") || orig == "codex_cli_rs" || orig.contains("exec") {
+            return "iTerm2"
+        }
+        if orig.contains("chatgpt") { return "ChatGPT" }
+        if orig.contains("desktop") {
+            return FileManager.default.fileExists(atPath: "/Applications/Codex.app") ? "Codex" : "ChatGPT"
+        }
+        if orig.contains("cursor") {
+            return "Cursor"
+        }
+        if orig.contains("vscode") {
+            return "Visual Studio Code"
+        }
         let lower = source.lowercased()
         if lower.contains("cursor") { return "Cursor" }
         if lower.contains("vscode") {
@@ -1006,6 +1175,9 @@ final class MultiAgentMonitor {
             if FileManager.default.fileExists(atPath: "/Applications/Codex.app") {
                 return "Codex"
             }
+            return "ChatGPT"
+        }
+        if lower.contains("chatgpt") {
             return "ChatGPT"
         }
         return "iTerm2"
@@ -1027,26 +1199,59 @@ final class MultiAgentMonitor {
 
     // MARK: - 3. DeepSeek Harness (~/.dsh v0.2.x Desktop & CLI + Legacy ~/.deepseek)
 
-    func scanDeepSeekHarness(home: URL, now: Date) -> [AgentSession] {
+    private func loadDshArchivedSessionIds(home: URL) -> Set<String> {
+        let wsFile = home.appendingPathComponent(".dsh/storages/workspace.json")
+        guard let data = try? Data(contentsOf: wsFile),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let global = obj["global"] as? [String: Any],
+              let archived = global["archivedSessionIds"] as? [String] else {
+            return []
+        }
+        return Set(archived)
+    }
+
+    func scanDeepSeekHarness(home: URL, now: Date, liveness: AgentLivenessSnapshot = .init()) -> [AgentSession] {
         let activeCutoff = now.addingTimeInterval(-24 * 3600)
+        let archivedSessionIds = loadDshArchivedSessionIds(home: home)
         var bySessionId: [String: AgentSession] = [:]
+        var seenV4SessionIds: Set<String> = []
 
-        // Primary Path A: DeepSeek Harness 0.2.x (~/.dsh/sessions/*/*/session.v4.jsonl.zstd + projcache)
-        scanDshV4Sessions(home: home, now: now, activeCutoff: activeCutoff, into: &bySessionId)
+        // Primary Path A: DeepSeek Harness 0.2.x (~/.dsh/sessions/*/*/session.v4.jsonl.zstd + kernel session.lock)
+        scanDshV4Sessions(
+            home: home,
+            now: now,
+            activeCutoff: activeCutoff,
+            archivedIds: archivedSessionIds,
+            liveness: liveness,
+            seenV4SessionIds: &seenV4SessionIds,
+            into: &bySessionId
+        )
 
-        // Primary Path B: Recent projcache JSONs that may not have a v4 log matched yet
-        scanDshProjCacheOnly(home: home, now: now, activeCutoff: activeCutoff, into: &bySessionId)
+        // Primary Path B: Brand-new unmaterialized projcache sessions (only while DeepSeek app/CLI is running)
+        if !liveness.inspectedSources.contains(.deepseekHarness) || liveness.isDeepSeekDesktopRunning || liveness.hasRunningDeepSeekCLI {
+            scanDshProjCacheOnly(
+                home: home,
+                now: now,
+                activeCutoff: activeCutoff,
+                archivedIds: archivedSessionIds,
+                seenV4SessionIds: seenV4SessionIds,
+                into: &bySessionId
+            )
 
-        // Legacy Path C: Older ~/.deepseek/sessions/*.json & tasks/queue.json
-        scanLegacyDeepSeek(home: home, now: now, activeCutoff: activeCutoff, into: &bySessionId)
+            // Legacy Path C: Older ~/.deepseek/sessions/*.json & tasks/queue.json
+            scanLegacyDeepSeek(home: home, now: now, activeCutoff: activeCutoff, into: &bySessionId)
+        }
 
-        return AgentSession.visibleSessions(Array(bySessionId.values))
+        return AgentSession.visibleSessions(Array(bySessionId.values), inferQuestions: inferQuestions, now: now)
     }
 
     private func scanDshV4Sessions(
         home: URL,
         now: Date,
         activeCutoff: Date,
+        archivedIds: Set<String>,
+        liveness: AgentLivenessSnapshot,
+        seenV4SessionIds: inout Set<String>,
         into results: inout [String: AgentSession]
     ) {
         let sessionsRoot = home.appendingPathComponent(".dsh/sessions", isDirectory: true)
@@ -1069,10 +1274,26 @@ final class MultiAgentMonitor {
                 let v4File = sDir.appendingPathComponent("session.v4.jsonl.zstd")
                 guard let attrs = try? FileManager.default.attributesOfItem(atPath: v4File.path),
                       let modDate = attrs[.modificationDate] as? Date,
-                      let size = attrs[.size] as? UInt64,
-                      modDate >= activeCutoff else { continue }
+                      let size = attrs[.size] as? UInt64 else { continue }
 
                 let sessionId = sDir.lastPathComponent
+                seenV4SessionIds.insert(sessionId)
+
+                if archivedIds.contains(sessionId) { continue }
+
+                // DeepSeek Harness holds an active POSIX flock(2) on `session.lock` for every open/live session
+                // (Desktop, CLI, and active Web tabs) and releases it immediately on close/teardown/app quit.
+                let lockFile = sDir.appendingPathComponent("session.lock")
+                let lock = SessionLivenessService.isFileLockedByOtherProcess(path: lockFile.path)
+                if lock == false { continue }
+                if lock == nil, liveness.inspectedSources.contains(.deepseekHarness) {
+                    guard now.timeIntervalSince(modDate) < 300,
+                          liveness.isDeepSeekDesktopRunning || liveness.hasRunningDeepSeekCLI ||
+                          now.timeIntervalSince(modDate) < 90 else { continue }
+                }
+                let isLocked = lock == true
+                guard isLocked || modDate >= activeCutoff else { continue }
+
                 let cacheFile = projCacheDir.appendingPathComponent("\(sessionId).json")
                 let cacheMod = (try? FileManager.default.attributesOfItem(atPath: cacheFile.path)[.modificationDate] as? Date) ?? .distantPast
                 // Cache key combines both files so we re-parse on any update,
@@ -1099,7 +1320,15 @@ final class MultiAgentMonitor {
                 }
 
                 var live = parsed.session
-                guard live.updatedAt >= activeCutoff else { continue }
+                live.nativeSessionId = sessionId
+                live.jumpWindowHint = live.title
+                if liveness.hasRunningDeepSeekCLI && !liveness.isDeepSeekDesktopRunning {
+                    live.jumpTargetApp = "iTerm2"
+                }
+                if live.jumpTargetApp == "iTerm2" {
+                    live.jumpTTY = liveness.deepSeekCliTTY
+                }
+                guard isLocked || live.updatedAt >= activeCutoff else { continue }
                 let age = now.timeIntervalSince(live.updatedAt)
                 if let wp = parsed.waitingPrompt, age < 6 * 3600 {
                     live.state = .waitingApproval
@@ -1141,7 +1370,7 @@ final class MultiAgentMonitor {
         var trueUpdatedAt: Date? = v4ModDate
         var lastPrompt = ""
         var lastAction = "DeepSeek Harness 会话"
-        var lastAssistantText = ""
+        var lastResponse = ""
         var waitingPrompt: String?
         var waitingToolID: String?
         var questionSeq: Int?
@@ -1194,7 +1423,7 @@ final class MultiAgentMonitor {
                    let lastTurn = turns.last {
                     if let p = lastTurn["prompt"] as? String { lastPrompt = cleanOneLine(p) }
                     if let r = lastTurn["response"] as? String {
-                        lastAssistantText = r
+                        lastResponse = r
                         let summary = cleanMarkdownSummary(r)
                         if !summary.isEmpty { lastAction = summary }
                     }
@@ -1239,10 +1468,10 @@ final class MultiAgentMonitor {
                     if let t = data["title"] as? String, !t.isEmpty { title = t }
 
                 case "turn/start":
+                    lastResponse = ""
                     turnOpen = true
                     completed = false
                     waitingPrompt = nil
-                    lastAssistantText = ""
                     lastAction = "深度求索中..."
 
                 case "turn/end":
@@ -1294,7 +1523,7 @@ final class MultiAgentMonitor {
                         }
                         if !visible.isEmpty {
                             let joined = visible.joined(separator: "\n")
-                            lastAssistantText = joined
+                            lastResponse = joined
                             let summary = cleanMarkdownSummary(joined)
                             if !summary.isEmpty { lastAction = summary }
                         } else if turnOpen && lastAction == "DeepSeek Harness 会话" {
@@ -1306,12 +1535,6 @@ final class MultiAgentMonitor {
                     break
                 }
             }
-        }
-
-        // If turn finished with a direct question to the user, promote to waitingApproval
-        if completed && !turnOpen && waitingPrompt == nil,
-           let q = detectTrailingQuestion(in: lastAssistantText) {
-            waitingPrompt = q
         }
 
         let workspaceName = cwd.isEmpty ? "DeepSeek" : URL(fileURLWithPath: cwd).lastPathComponent
@@ -1344,7 +1567,8 @@ final class MultiAgentMonitor {
             startedAt: createdAt,
             updatedAt: finalUpdatedAt,
             jumpTargetApp: jumpApp,
-            jumpWindowHint: workspaceName
+            jumpWindowHint: workspaceName,
+            inferredQuestion: completed ? AgentSession.trailingQuestion(lastResponse) : nil
         )
 
         return CachedFile(
@@ -1362,6 +1586,8 @@ final class MultiAgentMonitor {
         home: URL,
         now: Date,
         activeCutoff: Date,
+        archivedIds: Set<String>,
+        seenV4SessionIds: Set<String>,
         into results: inout [String: AgentSession]
     ) {
         let projCacheDir = home.appendingPathComponent(".dsh/storages/session_projcache/sessions", isDirectory: true)
@@ -1373,7 +1599,10 @@ final class MultiAgentMonitor {
 
         for file in files where file.pathExtension == "json" {
             let sessionId = file.deletingPathExtension().lastPathComponent
-            if results["dsh-\(sessionId)"] != nil { continue }
+            // Never resurrect a session that already has a v4 file (closed/unlocked) or is archived
+            if seenV4SessionIds.contains(sessionId) || archivedIds.contains(sessionId) || results["dsh-\(sessionId)"] != nil {
+                continue
+            }
 
             guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
                   let modDate = attrs[.modificationDate] as? Date,
@@ -1403,6 +1632,7 @@ final class MultiAgentMonitor {
             // Strictly require real message timestamp within 24h (ignores app-startup cache touch on old threads!)
             guard live.updatedAt >= activeCutoff else { continue }
             let age = now.timeIntervalSince(live.updatedAt)
+            guard (parsed.turnOpen && age < 180) || age < 120 else { continue }
             if let wp = parsed.waitingPrompt, age < 6 * 3600 {
                 live.state = .waitingApproval
                 live.pendingHumanPrompt = wp
@@ -1513,6 +1743,7 @@ final class MultiAgentMonitor {
         let messages = obj["messages"] as? [[String: Any]] ?? []
         var lastPrompt = ""
         var lastAction = "DeepSeek Harness 会话"
+        var lastResponse = ""
         var waitingPrompt: String?
         var completed = false
 
@@ -1534,6 +1765,7 @@ final class MultiAgentMonitor {
                     }
                 } else if let text = extractDeepSeekText(msg["content"]), !text.isEmpty {
                     completed = true
+                    lastResponse = text
                     lastAction = String(text.prefix(56))
                 }
             } else if role == "tool" {
@@ -1558,7 +1790,8 @@ final class MultiAgentMonitor {
             startedAt: modDate.addingTimeInterval(-120),
             updatedAt: modDate,
             jumpTargetApp: "iTerm2",
-            jumpWindowHint: "deepseek"
+            jumpWindowHint: "deepseek",
+            inferredQuestion: completed ? AgentSession.trailingQuestion(lastResponse) : nil
         )
         return CachedFile(modDate: modDate, size: size, session: session, waitingPrompt: waitingPrompt, completedFlag: completed, turnOpen: false, eventSeq: "\(size)")
     }
@@ -1631,7 +1864,9 @@ final class MultiAgentMonitor {
                         set s to current session of t
                         set sName to name of s
                         set sProc to (is processing of s) as string
-                        set outList to outList & sName & "|||" & sProc & linefeed
+                        set sId to unique ID of s
+                        set sTty to tty of s
+                        set outList to outList & sName & "|||" & sProc & "|||" & sId & "|||" & sTty & linefeed
                     end try
                 end repeat
             end repeat
@@ -1646,9 +1881,13 @@ final class MultiAgentMonitor {
         for (idx, line) in lines.enumerated() {
             if sessions.count == 4 { break }
             let parts = line.components(separatedBy: "|||")
-            let tabName = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard parts.count >= 4 else { continue }
+            let tabName = parts.dropLast(3).joined(separator: "|||").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !tabName.isEmpty else { continue }
-            let isProcessing = (parts.count > 1 && parts[1].lowercased() == "true")
+            let isProcessing = parts[parts.count - 3].lowercased() == "true"
+            let uniqueId = parts[parts.count - 2]
+            let tty = parts[parts.count - 1]
+            let ttyPath = tty.range(of: #"^/dev/ttys[0-9]+$"#, options: .regularExpression) != nil ? tty : ""
 
             let lower = tabName.lowercased()
             let looksDevActive = isProcessing ||
@@ -1662,9 +1901,17 @@ final class MultiAgentMonitor {
 
             guard looksDevActive else { continue }
 
+            let ttyModDate: Date? = {
+                guard !ttyPath.isEmpty,
+                      let attrs = try? FileManager.default.attributesOfItem(atPath: ttyPath),
+                      let m = attrs[.modificationDate] as? Date else { return nil }
+                return min(m, now)
+            }()
+            let sessionUpdatedAt = ttyModDate ?? (isProcessing ? now : now.addingTimeInterval(-600))
+
             sessions.append(
                 AgentSession(
-                    id: "iterm-tab-\(idx)-\(tabName.hashValue)",
+                    id: uniqueId.isEmpty ? "iterm-tab-\(idx)-\(tabName.hashValue)" : "iterm-\(uniqueId)",
                     title: tabName,
                     source: .iTerm2,
                     secondaryBadge: isProcessing ? "活跃" : nil,
@@ -1674,9 +1921,11 @@ final class MultiAgentMonitor {
                     tasks: [],
                     state: isProcessing ? .running : .idle,
                     startedAt: now,
-                    updatedAt: now,
+                    updatedAt: sessionUpdatedAt,
                     jumpTargetApp: "iTerm2",
-                    jumpWindowHint: tabName
+                    jumpWindowHint: tabName,
+                    jumpTTY: ttyPath.isEmpty ? nil : ttyPath,
+                    nativeSessionId: uniqueId.isEmpty ? nil : uniqueId
                 )
             )
         }
@@ -1711,70 +1960,5 @@ final class MultiAgentMonitor {
             if !s.isEmpty { return String(s.prefix(72)) }
         }
         return ""
-    }
-
-    private func stripMarkdownLinks(_ raw: String) -> String {
-        var text = raw.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        if let regex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#) {
-            let range = NSRange(text.startIndex..., in: text)
-            text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
-        }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func detectTrailingQuestion(in text: String) -> String? {
-        let lines = text
-            .split(separator: "\n", omittingEmptySubsequences: true)
-            .map { line -> String in
-                var s = stripMarkdownLinks(String(line)).trimmingCharacters(in: .whitespacesAndNewlines)
-                while s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("-") || s.hasPrefix("*") {
-                    s.removeFirst()
-                    s = s.trimmingCharacters(in: .whitespaces)
-                }
-                return s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
-            }
-            .filter { !$0.isEmpty && $0 != "---" && $0 != "***" && $0 != "___" && !$0.hasPrefix("```") }
-        guard let last = lines.last else { return nil }
-
-        if last.hasSuffix("？") || last.hasSuffix("?") {
-            return String(last.prefix(96))
-        }
-
-        let confirmationCues = [
-            "确认后", "告诉我", "是否", "你觉得", "你看看", "希望我", "可以吗", "要不要",
-            "选哪个", "哪几个", "回复", "同意", "继续吗", "需要我", "要我",
-            "confirm", "proceed", "let me know", "would you like", "should i", "which one", "do you want"
-        ]
-        let lower = last.lowercased()
-        guard confirmationCues.contains(where: { lower.contains($0) }) else {
-            return nil
-        }
-
-        var lastQIdx: String.Index?
-        var cursor = last.startIndex
-        while cursor < last.endIndex {
-            let ch = last[cursor]
-            if ch == "？" {
-                lastQIdx = cursor
-            } else if ch == "?" {
-                let next = last.index(after: cursor)
-                if next == last.endIndex || last[next].isWhitespace || "」』\"'）)".contains(last[next]) {
-                    lastQIdx = cursor
-                }
-            }
-            cursor = last.index(after: cursor)
-        }
-
-        guard let qIdx = lastQIdx else { return nil }
-        let prefixUpToQ = String(last[...qIdx])
-        var startIdx = prefixUpToQ.startIndex
-        for b in ["。", "！", "\n"] {
-            if let range = prefixUpToQ.range(of: b, options: .backwards), range.upperBound > startIdx {
-                startIdx = range.upperBound
-            }
-        }
-        let question = String(prefixUpToQ[startIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard question.count >= 4 else { return nil }
-        return String(question.prefix(96))
     }
 }

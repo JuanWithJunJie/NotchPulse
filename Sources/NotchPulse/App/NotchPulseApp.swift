@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowController: NotchWindowController?
     private var antigravityMonitor: AntigravityMonitor?
     private var multiAgentMonitor: MultiAgentMonitor?
-    private var agyQuotaService: AgyQuotaService?
+    private var quotaService: SubscriptionQuotaService?
     private var webhookServer: LocalWebhookServer?
     private var activityToken: NSObjectProtocol?
 
@@ -40,15 +40,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         multiMonitor.start()
         multiAgentMonitor = multiMonitor
 
-        let quotaSvc = AgyQuotaService(state: state)
+        let quotaSvc = SubscriptionQuotaService(state: state)
         state.onRequestQuotaRefresh = { [weak quotaSvc] in
             quotaSvc?.refreshNow(force: true)
         }
         state.onRequestQuotaDebouncedRefresh = { [weak quotaSvc] in
             quotaSvc?.refreshNow(force: false)
         }
+        state.onQuotaAccessChanged = { [weak quotaSvc] in
+            quotaSvc?.accessChanged(for: $0)
+        }
         quotaSvc.start()
-        agyQuotaService = quotaSvc
+        quotaService = quotaSvc
 
         let server = LocalWebhookServer(state: state, port: state.serverPort)
         server.start()
@@ -67,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         antigravityMonitor?.stop()
         multiAgentMonitor?.stop()
-        agyQuotaService?.stop()
+        quotaService?.stop()
         webhookServer?.stop()
         HotKeyService.shared.unregister()
         if let token = activityToken {

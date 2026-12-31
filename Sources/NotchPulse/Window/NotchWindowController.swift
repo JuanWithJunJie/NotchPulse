@@ -77,6 +77,9 @@ final class NotchWindowController: NSObject {
         state.onRequestAutoExpand = { [weak self] duration in
             self?.autoExpandForEvent(duration: duration)
         }
+        state.onRequestCollapse = { [weak self] in
+            self?.collapse(forceUnpin: true)
+        }
     }
 
     deinit {

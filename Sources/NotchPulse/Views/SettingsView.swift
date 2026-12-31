@@ -209,6 +209,39 @@ struct SettingsView: View {
                         .frame(width: 42, alignment: .trailing)
                 }
             }
+            Divider().background(Color.white.opacity(0.08))
+
+            Toggle("按最近更新排序", isOn: $state.sortSessionsByRecency)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 11.5))
+                .foregroundColor(.white.opacity(0.86))
+            Text("仅改变会话列表顺序。关闭时优先显示待处理会话。")
+                .font(.system(size: 10.5))
+                .foregroundColor(.white.opacity(0.65))
+
+            Toggle("将回复末尾的问句也标为待处理", isOn: $state.inferReplyQuestions)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 11.5))
+                .foregroundColor(.white.opacity(0.86))
+                .help("仅从本地日志推断。关闭后仍会显示明确的问询和审批。")
+
+            HStack(spacing: 8) {
+                let trusted = WindowJumpService.shared.isAccessibilityTrusted
+                Circle()
+                    .fill(trusted ? Color(hex: 0x3DDB8F) : Color(hex: 0xFABD3D))
+                    .frame(width: 6, height: 6)
+                Text(trusted ? "辅助功能已授权，可定位应用窗口和会话" : "辅助功能未授权，部分会话仅能切换应用")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.80))
+                Spacer()
+                if !trusted {
+                    actionButton("前往系统设置", icon: "hand.raised.fill") {
+                        WindowJumpService.shared.openAccessibilitySettings()
+                    }
+                }
+            }
         }
     }
 
@@ -249,31 +282,35 @@ struct SettingsView: View {
             Divider().background(Color.white.opacity(0.08))
 
             HStack(spacing: 8) {
-                AgentLogoView(source: state.quota.provider, state: .idle, size: 14)
-
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text(state.quota.sourceLabel)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.86))
-                    Text(state.monitorAgyQuota ? "每 90 秒及任务完成时调用 agy usage，可能联网" : "已停用 agy usage，仍可显示本地或自定义用量")
-                        .font(.system(size: 10))
-                        .foregroundColor(.white.opacity(0.45))
-                }
-
+                Text("联网同步订阅额度和余额")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.92))
                 Spacer()
-
-                Toggle("官方额度", isOn: $state.monitorAgyQuota)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .font(.system(size: 11.5))
-                    .foregroundColor(.white.opacity(0.86))
-
-                actionButton(state.isRefreshingQuota ? "同步中..." : "立即同步", icon: "arrow.clockwise") {
+                actionButton(state.isRefreshingQuota ? "同步中…" : "立即同步", icon: "arrow.clockwise") {
                     if state.soundEnabled { SoundService.shared.playClick() }
                     state.onRequestQuotaRefresh?()
                 }
-                .disabled(!state.monitorAgyQuota || state.isRefreshingQuota)
+                .disabled(state.isRefreshingQuota || !AppState.quotaProviders.contains { state.quotaAccess(for: $0).canRefresh })
+                .help("同步所有已启用的额度来源")
             }
+
+            Text("开启后约每 90 秒使用本机登录凭据或 API 密钥访问对应服务。Antigravity 通过 agy usage 同步。关闭联网同步仍可使用上方的本地日志。")
+                .font(.system(size: 10.5))
+                .foregroundColor(.white.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 7) {
+                Toggle("Antigravity", isOn: $state.monitorAgyQuota)
+                Toggle("Codex", isOn: $state.syncCodexQuota)
+                Toggle("Claude Code", isOn: $state.syncClaudeQuota)
+                Toggle("DeepSeek 余额", isOn: $state.syncDeepSeekQuota)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .font(.system(size: 11.5))
+            .foregroundColor(.white.opacity(0.86))
+
+            QuotaProviderSwitcher()
         }
     }
 

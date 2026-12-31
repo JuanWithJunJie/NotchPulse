@@ -9,12 +9,14 @@ enum MonitorProcess {
         arguments: [String],
         environment: [String: String]? = nil,
         timeout: TimeInterval,
+        currentDirectory: URL? = nil,
         consume: (Data) -> Bool
     ) -> Bool {
         let process = Process()
         let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        process.currentDirectoryURL = currentDirectory
         process.environment = environment
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
@@ -27,14 +29,20 @@ enum MonitorProcess {
             return false
         }
         defer {
-            if process.isRunning { process.terminate() }
+            if process.isRunning {
+                process.terminate()
+                if exited.wait(timeout: .now() + 0.4) == .timedOut, process.isRunning, process.processIdentifier > 0 {
+                    _ = Darwin.kill(process.processIdentifier, SIGKILL)
+                    _ = exited.wait(timeout: .now() + 0.4)
+                }
+            }
             try? pipe.fileHandleForReading.close()
         }
 
         let deadline = DispatchTime.now() + timeout
         var fd = pollfd(fd: pipe.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
         var bytes = [UInt8](repeating: 0, count: 64 * 1024)
-        while DispatchTime.now() < deadline {
+        while !Task.isCancelled && DispatchTime.now() < deadline {
             let ready = poll(&fd, 1, 100)
             if ready == 0 || (ready < 0 && errno == EINTR) { continue }
             guard ready > 0 else { return false }
