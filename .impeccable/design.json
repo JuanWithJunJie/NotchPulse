@@ -97,7 +97,6 @@
     "assets": {
       "appIconIcns": "brand/AppIcon.icns",
       "appIconPng": "brand/AppIcon_1024.png",
-      "appIconFullbleedPng": "brand/AppIcon_fullbleed_1024.png",
       "logoMarkSvg": "brand/notchpulse-mark.svg",
       "logoLockupLightSvg": "brand/notchpulse-logo.svg",
       "logoLockupDarkSvg": "brand/notchpulse-logo-dark.svg"
@@ -137,8 +136,8 @@
       "variants": ["in-progress-compact", "expanded-all"]
     },
     "usage-detail": {
-      "description": "Official Antigravity 5h/7d quota dashboard synced via agy usage --json.",
-      "variants": ["remaining-percent", "used-percent"]
+      "description": "Official 5h/7d quota, custom percentages or local token counts with source labels.",
+      "variants": ["remaining-percent", "used-percent", "local-tokens", "unavailable"]
     }
   },
   "narrative": {

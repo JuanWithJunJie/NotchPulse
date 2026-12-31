@@ -1,0 +1,53 @@
+# NotchPulse 代码审查与验收
+
+审查基线为 [`66e32dd`](https://github.com/JuanWithJunJie/NotchPulse/tree/66e32dd)。覆盖该版本全部 21 个应用 Swift 文件、`Package.swift`（合计 7,434 行 Swift）、两个 Shell 脚本，以及中英文说明、设计约定、资源引用和打包路径。下文行号均指基线。
+
+## 产品判断
+
+NotchPulse 最有价值的场景是多会话并行时，用户能把注意力留在当前任务，等到确实需要回复才切换。**一次误批比一次漏报更难挽回。** 修复顺序因此是先确保每次授权对应屏幕上的操作，再保证等待状态与用量可信，最后减少常驻成本并让构建可复验。
+
+值得保留的设计有三处。
+
+- `NotchWindowController` 读取屏幕安全区和两侧可用区域，`TopBarView` 留出摄像头空间。常驻指示、10 秒自动展开、主动固定三种模式照顾了不同的注意力需求。
+- `AgentSession` 和 `TaskStep` 把不同来源的状态统一起来。`SessionCardView` 和 `TaskListView` 只在有未完成事项时展开进度，优先显示进行中和失败步骤。
+- `AppState` 在主线程集中管理界面状态，采集在后台执行。SwiftPM 没有第三方包，SQLite 以只读方式打开。已有日志可以提供只读提醒，主动接入 Hook 才能同步回传决定。
+
+## 发现、需求与验收
+
+P1 表示可能误授权、暴露信息、崩溃或错过需要干预的事件。P2 表示可能误导用户、增加常驻开销或造成交付风险。置信度衡量基线证据充分程度。自动化用例位于 [Tests/NotchPulseTests](../Tests/NotchPulseTests)。
+
+| 优先级与置信度 | 基线证据与影响 | 本次设计和验收依据 |
+| --- | --- | --- |
+| P1 · 10/10 | `NotchRootView.swift:351` 显示同会话第一条审批，`NotchWindowController.swift:255` 回车处理当前索引。自动展开还会抢焦点。 | 固定展示唯一的当前审批。键盘须已聚焦、卡片已显示、请求内容一致。设置、额度、长按及组合键暂停决策。见 `UIBehaviorTests.testShortcutsRequireFocusAndVisibleRequest`。 |
+| P1 · 10/10 | `AppState.swift:413–465` 重复 ID 可覆盖回调，提前清掉同会话其他等待。`LocalWebhookServer.swift:331–344` 同一审批触发两次提示。 | 保留当前选择，新请求排在队尾。冲突在写会话前返回 409。超时、断开或任务结束回收回调，每条请求至多一次决定。见 `AppStateTests.testQueueKeepsSelectionAndResolvesEachRequestOnce` 和 `WebhookTests`。 |
+| P1 · 10/10 | `ApprovalBannerView.swift:82–85` 只显示首行。`LocalWebhookServer.swift:432–439` 文件编辑只显示文件名。 | 短命令按内容适配，长命令可滚动、可选择。多字段操作展示完整参数。见 `RenderSmokeTests` 和 `WebhookTests.testFileApprovalShowsEditedContentAndStopCancelsTheRequest`。 |
+| P1 · 10/10 | `LocalWebhookServer.swift:17–20,58–117` 只指定端口，未落实回环约束。请求缺少上限，半包可被提前处理，健康探测返回会话标题。 | 仅绑定 127.0.0.1，限制连接、请求时长及大小，拒绝歧义长度和浏览器来源。`/health` 只报告存活。`HTTPRequestTests` 检查分片和错误输入，`WebhookTests.testLoopbackHealthAndStatus` 用 lsof 核对实际监听地址。 |
+| P1 · 9/10 | `claude-hook.sh:14–26` 在整个载荷里搜索事件名，把正文放进命令参数。`SettingsView.swift:337–349` 拼接路径，未处理路径引号和端口。 | 解析顶层事件名，通过标准输入传输，只输出合法的允许或拒绝决定。配置按 Shell 和 JSON 两层转义，超时依次为 120、125、130 秒。见 `WebhookTests.testBundledScriptReturnsOnlyClaudeDecision` 和配置测试。 |
+| P1 · 9/10 | `WindowJumpService.swift:28–54` 模糊匹配进程，将外部名称拼入 AppleScript。 | 只按准确的运行应用名或 Bundle ID 激活，未运行时仅尝试已知客户端。iTerm2 脚本固定，传入独立的字符串参数。见 `UIBehaviorTests.testJumpTreatsTabHintAsOneLiteralArgument`。 |
+| P1 · 10/10 | `AppState.swift:278–319,359–388` 被隐藏或与 Hook 重复的会话仍触发通知。先遍历到的新问询也可能被更旧的覆盖。 | 各源在读取前检查开关，返回时再次检查。重新开启首轮静默，同轮等待优先、同类取最新，暂时消失后不重放。见 `AppStateTests` 的关闭、去重、短暂缺失与排序测试。 |
+| P1 · 10/10 | `MultiAgentMonitor.swift:296,633–678,1553` 其他工具结果会清掉问询，取消后还可能显示运行。`AntigravityMonitor.swift:634` 结束标签在前时可构造无效范围。 | 有调用 ID 时关联结果，区分中断和新轮次，在起点之后查找结束标签。用合成 Claude、Codex、DeepSeek 和 Antigravity 日志验证。见 `MonitorTests`。 |
+| P2 · 9/10 | `MultiAgentMonitor.swift:150,199,540,564,699,1647` 先截取最近会话会挤掉问询，长日志全量读取，元数据更新可能覆盖真实请求。 | 按状态再按时间排序，首尾分段取样，逐行容忍半写记录，合并 SQLite 标题与归档信息。使用 3 MB 非压缩、5 MB 压缩前数据及临时数据库验收。 |
+| P2 · 10/10 | `AntigravityMonitor.swift:101–124` 将滚动用量和文件一起缓存，文件不再更新时过期用量仍在。 | 缓存按时间排序的累计值，每轮按当前时间重算两个窗口。见 `MonitorTests.testAntigravityCachedUsageExpiresWithoutFileWrites`。 |
+| P2 · 10/10 | `AgyQuotaService.swift:88–98,141–175` 等待进程退出才读管道，缺失额度可能显示为满额或复制其他窗口。`UsageDetailView.swift:47` 无分组时始终加载。 | 边运行边读，限制输出与时间。区分官方、自定义和本地统计。缺值显示 `--`，失败可回退，官方同步可独立关闭。见 `QuotaTests`、`AppStateTests.testQuotaSourcePriorityAndFallback` 和 `WebhookTests.testInvalidQuotaCannotReplaceCustomSnapshot`。 |
+| P2 · 9/10 | `NotchRootView.swift:346` 选中项可能落到前八条之外，长列表被截。`AgentModels.swift:129` 在 45 至 59 秒显示 0 分钟。 | 选中项保留在列表中，超长内容可滚动。定期刷新相对时间，iTerm2 空闲时不再编造时间。见 `UIBehaviorTests.testSelectedEventRemainsVisibleAfterRanking` 和 `AppStateTests`。 |
+| P2 · 9/10 | `SoundService.swift:29,236` 启动重写音效，多个播放器可能重叠。`NotchPulseApp.swift:25` 常驻高时效模式，主监控队列还可能等待 Apple Events。 | 按需生成缓存，重要通知优先，移除常驻最高时效要求，独立轮询 iTerm2。检查快捷键注册、登录项真实状态及减少动态效果。声音优先级见 `UIBehaviorTests`，真机验证项见下。 |
+| P2 · 10/10 | `Package.swift:12–17` 无测试目标。`build-app.sh:65–85` 忽略签名失败并自动删除已安装应用。说明与安装、联网和声音行为不一致。 | SwiftPM 增加测试目标，macOS CI 运行测试和发布打包。脚本验证签名，默认只输出到 dist，显式安装也不会替换已有应用。同步两个 README 和设计文档。 |
+
+## 验收方法与边界
+
+在 macOS 上运行以下命令。安装 zstd 后会执行两项压缩日志用例，未安装时这两项明确跳过。
+
+```bash
+swift test
+swift test -c release
+bash -n scripts/claude-hook.sh
+bash -n scripts/build-app.sh
+./scripts/build-app.sh
+codesign --verify --deep --strict dist/NotchPulse.app
+```
+
+测试使用临时偏好域、合成日志、临时 SQLite 和随机回环端口。Hook 测试实际运行仓库脚本。离屏检查覆盖收起态、设置、缺失额度、同会话多审批、两行命令和四十行命令。未采集真实用户会话，也未向外部 Agent 发送审批。
+
+- **权限与真机**。在有刘海和外接显示器上分别检查全屏、切换桌面、睡眠唤醒。原应用输入时触发审批，确认焦点保留。显式聚焦后分页，核对操作再按回车或 Esc。用真实 iTerm2 验证授权、拒绝授权和重名标签，另验登录项与音效。
+- **数据边界**。本机 HTTP 信任同机进程，无调用方身份认证。不能将该端口转发到外网。日志推断和终端标题匹配仍有不确定性。日志开关只控制该来源后续扫描，已启动的外部调用可能运行至截止时间。
+- **资源边界**。Claude、Codex 取文件开头 512 KiB 和末尾 2 MiB，再按来源检查最近记录。超出采样范围的历史任务可能不完整。zstd 解压需遍历压缩流。Antigravity 文件变动后仍会重读该文件。后续应在大规模真实工作区测量 CPU、内存与耗电，再判断是否引入增量索引。
