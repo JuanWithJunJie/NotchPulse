@@ -75,7 +75,7 @@ components:
     description: "Conditional progress well shown strictly when unfinished steps exist, prioritizing active and pending items above completed ones."
     variants: ["in-progress-compact", "expanded-all"]
   usage-detail:
-    description: "Inline official Antigravity quota dashboard with circular progress rings for 5h and 7d windows across Gemini and Claude/GPT model pools."
+    description: "Inline provider switcher with labeled subscription limits, account balances, custom percentages and local token totals."
     variants: ["remaining-percent", "used-percent"]
 ---
 
@@ -250,7 +250,7 @@ Inner components step down concentrically to maintain consistent optical thickne
 ## Components
 
 ### 1. Split Top Bar (`TopBarView`)
-- **Left Wing**: Clickable provider icon (`14pt`) + `5h XX% · 7d XX%` readout. Clicking toggles `UsageDetailView` inline and requests an immediate `agy usage --json` refresh when official sync is enabled. Missing percentages show `--`. Local counts and custom pushes retain their source labels.
+- **Left Wing**: Clickable provider icon (`14pt`) + `5h XX% · 7d XX%` readout. Clicking opens `UsageDetailView` at the displayed provider. Cycle available account results every 3.5 seconds while expanded. Pause on hover, in settings and while viewing a provider. Use percentage rings only for known limits and show balances in their original currency. Missing percentages show `--`. Local counts and custom pushes retain their source labels.
 - **Center Dead-Zone**: Blank `hardwareNotchWidth + 24pt` physical cutout guard.
 - **Right Wing**: Four `24×22pt` icon buttons spaced at `4pt`: Sound (`speaker.wave.2.fill`), Pin (`pin`), Settings (`gearshape.fill`), and Collapse (`chevron.up`).
 

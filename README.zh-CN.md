@@ -41,7 +41,7 @@
 | **Claude Code** | `~/.claude/projects/*/*.jsonl`、Claude Desktop 会话与本地 Hook 桥接（`:17890`） | 任务清单同步（`TodoWrite` / `TaskCreate`）、刘海内直接 **允许 / 拒绝** 同步审批、API 错误态识别 |
 | **Codex** | `~/.codex/sessions/**/*.jsonl[.zst]` + `state_5.sqlite` & `thread_history_1.sqlite` | 同步官方会话名、执行计划、审批与输入请求、按来源智能跳转 VS Code / Desktop / iTerm2 |
 | **DeepSeek Harness** | `~/.dsh/sessions/*/*/session.v4.jsonl.zstd` + `session_projcache`（兼容旧版 `~/.deepseek`） | 实时流式轮次监控、Todo 清单、问询与待确认操作卡片、一键跳转应用 |
-| **iTerm2** | Apple Events 终端会话读取 | 活跃开发 Tab 状态追踪 + 按名称尝试定位对应窗口与 Tab |
+| **iTerm2** | Apple Events 终端会话读取 | 活跃开发 Tab 状态追踪 + 按会话 ID、终端设备或唯一标题定位窗格 |
 | **自定义 Webhook** | 本地 HTTP API（`127.0.0.1:17890`） | 任意脚本或自建 Agent 均可通过 `POST /api/event` 推送会话与任务进度 |
 
 ## 核心特性
@@ -51,6 +51,23 @@
 - **高信噪比手风琴列表**：一行一会话，右侧展示系统真实 App 图标（`NSWorkspace`）与诚实的相对活跃时间（`运行中` / `刚刚` / `3m前`）；所有步骤完成后自动隐藏冗余清单。
 - **内置合成提示音**：提供街机、灵动、竹韵、微触四套主题，使用合成音效和系统声音，完成与待处理即时提醒，支持一键静音。
 - **一键跳转与固定**：支持一键聚焦对应客户端或 iTerm2 Tab，支持固定展开，可通过菜单栏或 ⌥Space 切换收放。
+
+## 会话与额度
+
+在「设置 → 通用」可切换待处理优先或按最近更新排序。默认只提醒明确的问询和审批。开启问句识别后，本地日志中以问句结尾的回复也可能被标为待处理，但不会生成允许或拒绝按钮。
+
+点击左上角用量可查看各平台详情。展开时每 3.5 秒轮换有账户数据的平台。鼠标悬停、打开详情或设置时暂停。缺失的窗口显示 `--`。在「设置 → 监听源」分别管理本地读取和联网同步。
+
+| 平台 | 联网同步 | 本地数据 |
+| --- | --- | --- |
+| Antigravity | 默认启用，已安装时运行 `agy usage --json` | 近 5 小时和 7 天的 Token 用量 |
+| Codex | 默认关闭，可读取套餐、用量、代码审查配额和 Credits | 最近会话的额度缓存，已过重置时间的窗口失效 |
+| Claude Code | 默认关闭，可读取订阅、分模型周限和额外用量 | 按消息去重的 Token 用量 |
+| DeepSeek | 默认关闭，可读取账户余额及充值和赠送明细 | 按最后活跃时间归类的会话总量，仅为估算 |
+
+启用的来源约每 90 秒刷新，也可手动刷新。连接失败时会尝试已开启的本地来源。Codex 和 Claude 的账户接口可能随客户端版本变化。DeepSeek 的响应字段见[余额接口说明](https://api-docs.deepseek.com/api/get-user-balance/)。
+
+跳转优先使用已验证客户端的会话链接或 iTerm2 窗格标识。部分桌面客户端需要在「通用」中前往系统设置授权辅助功能。客户端未通过校验或目标不唯一时，可能仅切换应用或提示无法定位。请在实际客户端确认目标。
 
 ## 安装使用
 
@@ -108,7 +125,8 @@ NotchPulse 仅在本地回环地址 `127.0.0.1:17890` 监听：
 
 - 事件 ID 最长 256 字节。内置来源保留 `ag-`、`cc-local-`、`claude-`、`codex-`、`dsh-`、`iterm-tab-` 和 `deepseek-harness-queue` 前缀。内存最多保留 100 条推送会话，优先保留待审批项。
 - 状态可用 `running`、`waitingApproval`、`completed`、`idle` 或 `error`，每次最多 500 步。添加 `"approval":{"id":"build-1","detail":"发布？","wait":true}` 可同步等待决定。待处理 ID 重复时返回 409，队列最多 32 项。
-- 向 `/api/quota` 推送两个窗口的**已用**百分比，例如 `{"percent5h":20,"percent7d":45,"provider":"Codex"}`。两项都须为 0 至 100 的整数。自定义额度会保留到下一次成功获取官方额度或应用重启。
+- 向 `/api/quota` 推送两个窗口的**已用**百分比，例如 `{"percent5h":20,"percent7d":45,"provider":"Codex"}`。两项都须为 0 至 100 的整数。自定义额度按平台保留到该平台下一次成功同步账户额度或应用重启。省略平台时归入 Webhook。
+- 向 `/api/event` 发送 `{"id":"custom-build-1","closed":true}` 可关闭对应会话，并拒绝其未决审批。也可将 `state` 设为 `closed`、`ended`、`session_end`、`sessionend` 或 `terminated`。Claude 的 `Stop` 结束本轮，`SessionEnd` 移除会话。
 
 推送示例
 
@@ -121,8 +139,10 @@ curl http://127.0.0.1:17890/api/event \
 ## 隐私与安全
 
 - 日志在本机解析，SQLite 以只读方式打开。关闭某个监听源后，后续轮询会跳过该来源。Claude Hook 和本地日志开关相互独立。
-- HTTP 只绑定 IPv4 回环地址。本机进程可免认证推送事件，也可从 `/api/status` 读取会话标题等摘要。请只在可信 Mac 上使用，避免转发端口，批准前核对操作内容。
-- 已安装 `agy` 时默认调用 `agy usage --json` 获取官方额度，该命令可能联网。关闭「设置 → 监听源 → 官方额度」可停止后续调用。保留 Antigravity 本地日志监听仍可查看本地 Token 统计。
+- HTTP 只绑定 IPv4 回环地址。本机进程可免认证推送事件，也可从 `/api/status` 读取会话标题、客户端与终端标识、跳转链接、额度及余额摘要。请只在可信 Mac 上使用，避免转发端口，批准前核对操作内容。
+- 启用本地监听后，应用会检查正在运行的客户端、当前用户的相关进程及有限启动参数、终端归属、会话注册表和锁文件，用于过滤已退出的会话。iTerm2 通过 Apple Events 访问。
+- 账户同步按平台单独控制。开启 Codex 后使用 `~/.codex/auth.json` 中的登录信息访问 `chatgpt.com`。开启 Claude 后使用 `~/.claude/.credentials.json` 或系统允许无交互读取的钥匙串条目访问 `api.anthropic.com`。开启 DeepSeek 后使用环境变量或 `~/.dsh/.credentials.yaml` 中的 API 密钥访问 `api.deepseek.com`。应用直接发出的账户查询使用固定 HTTPS 地址，不跟随重定向。
+- 如需仅使用本地数据，请将「联网同步订阅额度和余额」下的所有开关关闭，包括默认启用的 Antigravity。关闭后取消该来源正在进行的刷新，忽略迟到结果，已经发出的请求可能仍会完成。
 - 不包含统计分析或崩溃上报 SDK。
 
 [代码审查与验收记录](docs/review.zh-CN.md) 包含测试覆盖、采样限制与手动验证清单。

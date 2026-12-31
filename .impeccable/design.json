@@ -136,7 +136,7 @@
       "variants": ["in-progress-compact", "expanded-all"]
     },
     "usage-detail": {
-      "description": "Official 5h/7d quota, custom percentages or local token counts with source labels.",
+      "description": "Provider switcher for subscription limits, balances, custom percentages and local token counts with source labels.",
       "variants": ["remaining-percent", "used-percent", "local-tokens", "unavailable"]
     }
   },

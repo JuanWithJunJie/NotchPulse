@@ -51,3 +51,23 @@ codesign --verify --deep --strict dist/NotchPulse.app
 - **权限与真机**。在有刘海和外接显示器上分别检查全屏、切换桌面、睡眠唤醒。原应用输入时触发审批，确认焦点保留。显式聚焦后分页，核对操作再按回车或 Esc。用真实 iTerm2 验证授权、拒绝授权和重名标签，另验登录项与音效。
 - **数据边界**。本机 HTTP 信任同机进程，无调用方身份认证。不能将该端口转发到外网。日志推断和终端标题匹配仍有不确定性。[Claude 的 PermissionRequest](https://code.claude.com/docs/en/hooks#permissionrequest-input) 不带调用 ID，拒绝时只在同名问询唯一时清除，歧义时等待后续结果或轮次结束。日志开关只控制该来源后续扫描，已启动的外部调用可能运行至截止时间。
 - **资源边界**。Claude、Codex 取文件开头 512 KiB 和末尾 2 MiB，再按来源检查最近记录。超出采样范围的历史任务可能不完整。zstd 解压需遍历压缩流。Antigravity 文件变动后仍会重读该文件。后续应在大规模真实工作区测量 CPU、内存与耗电，再判断是否引入增量索引。
+
+## 本地改动的二次审查与整合
+
+以 `66e32dd` 上的 13 个已修改 Swift 文件和 2 个新增服务为输入，与第一轮审查后的 [`beccdca`](https://github.com/JuanWithJunJie/NotchPulse/tree/beccdca) 做三方合并。本节行号指整合前的本地文件，表中的测试名指合并后的版本。
+
+10 个文件需要手动处理冲突。状态和事件链涉及 `AppState`、`LocalWebhookServer`、`MultiAgentMonitor`、`AntigravityMonitor`，服务涉及 `AgyQuotaService`、`WindowJumpService`，界面涉及 `ApprovalBannerView`、`SettingsView`、`TopBarView`、`UsageDetailView`。另核对了自动合并的 `NotchPulseApp`、`AgentModels` 和 `NotchWindowController` 的启动、字段与键盘事件。新增的 `SessionLivenessService` 负责存活证据，`SubscriptionQuotaService` 负责调度，账户请求、数值解析和本地统计分离到独立文件。
+
+| 优先级 | 本地版本的风险 | 合并后的规则与验收 |
+| --- | --- | --- |
+| P1 | `AppState.swift:447–508` 批量清理会话可能改变当前审批，未完成的回调可能一直等待。 | 明确关闭时逐条拒绝该会话的未决请求，保留其他会话的选择。Claude 的 Stop 只结束一轮，SessionEnd 移除会话，旧日志不能立即恢复它。推断清理保护待审批项，通用 Webhook 可来自远程。见 `IntegrationStateTests`、`WebhookTests`。 |
+| P1 | `SessionLivenessService.swift:118–158,367,488` 检查过多进程参数，异常 PID 可能溢出，数据库访问可能回退为可写。 | 只检查当前用户相关进程，按已开启的来源采集。核对 Claude 注册信息、Codex 写锁、DeepSeek 归档与投影、Antigravity 结束状态。数据库保持只读，保留已关闭会话对历史用量的贡献。见 `LivenessTests` 和 `MonitorTests`。 |
+| P1 | `WindowJumpService.swift:43–53,236–246,371–416` 跳转链接与会话归属缺少交叉校验，模糊匹配可能按错控件。 | 校验客户端签名、链接格式及会话标识。侧栏要求唯一会话行，展开按钮必须有明确语义或折叠状态。iTerm2 依次尝试窗格标识、终端设备、唯一标题。歧义时只激活客户端或报告无法定位。见 `IntegratedUITests` 和 `UIBehaviorTests`。 |
+| P1 | `SubscriptionQuotaService.swift:37–147,407–414,483–525,707–724` 账户请求、凭据访问与启动轮询耦合，用户难以单独选择联网来源。 | Codex、Claude、DeepSeek 联网按平台主动开启，Antigravity 保留原有开关。账户查询只使用固定 HTTPS 端点，禁用重定向和持久缓存，限制响应大小。切换开关取消在途刷新，晚到结果不能覆盖新设置。见 `SubscriptionTests`。 |
+| P2 | `SubscriptionQuotaService.swift:278–321,543–555,651–700,785–801,838–902` 缺失或失效的窗口易与真实零值混淆，重复消息影响统计。 | 逐窗口判断失效时间和有效范围，保留真实零值。Claude 按消息去重，Codex 从近期记录回退，DeepSeek 估算 Token 与账户余额分开。agy 输出受限且已返回完整结果时无需等进程自行退出。见 `SubscriptionTests`、`QuotaTests`。 |
+| P2 | `AppState.swift:510–547` 平台间的状态可能互相覆盖，刷新失败后旧额度遮挡可用数据。 | 各平台独立刷新与回退。自定义推送保留到同平台成功同步或重启。展开后每 3.5 秒轮换，悬停、设置和详情暂停。见 `IntegrationStateTests.testCarouselPausesAndSourcesStayIndependent` 和 `IntegratedUITests`。 |
+| P2 | `AppState.swift:304–309` 按时间排序会把仍在等回复的会话挤到列表下方。两版对普通问句的提醒也不同。 | 默认待处理优先，可切换为最近更新优先。默认只识别明确问询，可按需启用回复末尾问句识别，推断结果不能生成审批。见 `IntegrationStateTests.testBothSessionOrdersRemainAvailable`、`testTextQuestionDetectionIsOptionalAndCannotCreateApprovals`。 |
+
+**复验结果**。本地 Debug 和 Release 分别通过 77 项测试，较第一轮新增 35 项。发布包通过签名、Info.plist、可执行权限及资源一致性检查。另用合成数据离屏查看了 Claude 分模型额度、DeepSeek 余额和设置页。
+
+**仍需真机核对**。测试使用模拟账户响应和凭据，未访问真实账户余额或操作真实客户端。外部客户端更新可能改变链接、辅助功能结构及账户字段。缺少注册信息、锁和可识别进程的会话可能漏检。请对照真实账户检查窗口重置、客户端跳转及拒绝授权后的回退。上节的多屏和能耗验证仍适用。

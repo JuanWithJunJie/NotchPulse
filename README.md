@@ -41,7 +41,7 @@ Running multiple AI coding sessions across **Antigravity**, **Claude Code**, **C
 | **Claude Code** | `~/.claude/projects/*/*.jsonl`, Claude Desktop sessions, local Hook bridge (`:17890`) | Live task lists (`TodoWrite` / `TaskCreate`), synchronous `PermissionRequest` Allow/Deny in the notch, API error state |
 | **Codex** | `~/.codex/sessions/**/*.jsonl[.zst]` + `state_5.sqlite` & `thread_history_1.sqlite` | Official thread names, live plans, approval & input prompts, smart VS Code / Desktop / iTerm2 jump |
 | **DeepSeek Harness** | `~/.dsh/sessions/*/*/session.v4.jsonl.zstd` + `session_projcache` (+ legacy `~/.deepseek`) | Live streaming turns, todo checklists, user questions & action cards, one-click app jump |
-| **iTerm2** | Apple Events session inspection | Active coding tab status and best-effort focus by tab name |
+| **iTerm2** | Apple Events session inspection | Active coding tab status and pane selection by session ID, terminal device or unique title |
 | **Custom Agents / Scripts** | Local HTTP API (`127.0.0.1:17890`) | Push sessions, tasks and approvals to `/api/event` and usage to `/api/quota` |
 
 ## Highlights
@@ -51,6 +51,23 @@ Running multiple AI coding sessions across **Antigravity**, **Claude Code**, **C
 - **Clutter-Free Accordion Rows**: Single-line compact rows showing authentic macOS app icons (via `NSWorkspace`), smart recency (`运行中` / `刚刚` / `3m前`), and automatic hiding of already-completed checklists.
 - **Built-In Sound Themes**: Four sound themes using synthesized arcade cues and macOS sounds for task completion and human-in-the-loop prompts, with one-click mute.
 - **One-Click Jump & Pin**: Focus the client app or a matching iTerm2 tab and pin the HUD. Use the menu bar or ⌥Space to toggle it.
+
+## Sessions and usage
+
+Settings → General lets you prioritize pending requests or sort by recent activity. Explicit questions and approvals are tracked by default. Optional detection of questions at the end of a reply can mark a local session as waiting. It never creates an actionable approval.
+
+Click the usage readout for per-provider details. The expanded header cycles through available account results every 3.5 seconds and pauses on hover, in settings or in the usage drawer. Missing windows show `--`. Settings → Sources has separate local and remote switches.
+
+| Provider | Account sync | Local data |
+| --- | --- | --- |
+| Antigravity | On by default, runs `agy usage --json` when installed | Rolling 5h and 7d token counts |
+| Codex | Off by default. Plan, usage, code review limits and credits | Recent cached limits until their reset time |
+| Claude Code | Off by default. Plan, per-model weekly limits and extra usage | Token counts deduplicated by message ID |
+| DeepSeek | Off by default. Account, top-up and granted balances | Estimated totals for sessions active in each window |
+
+Enabled providers refresh about every 90 seconds and on demand. Local fallback depends on the corresponding log switch. Codex and Claude account interfaces may change across client versions. See the [DeepSeek balance reference](https://api-docs.deepseek.com/api/get-user-balance/) for the balance fields.
+
+Jump uses a verified client link or an iTerm2 pane identifier when available. Some desktop clients need Accessibility permission, available from General settings. An unverified client or an ambiguous target can limit navigation to app activation or prevent the jump.
 
 ## Installation
 
@@ -108,7 +125,8 @@ Use a native HTTP client with a loopback Host header. POST requests require fixe
 
 - Give each event a stable ID, up to 256 UTF-8 bytes. Reserve `ag-`, `cc-local-`, `claude-`, `codex-`, `dsh-`, `iterm-tab-` and `deepseek-harness-queue` prefixes for built-in sources. Up to 100 pushed sessions are retained in memory. Pending decisions are preserved.
 - Use `running`, `waitingApproval`, `completed`, `idle` or `error` and up to 500 steps. Add `"approval":{"id":"build-1","detail":"Deploy?","wait":true}` to wait for an allow/deny response. Pending IDs must be unique (409 on conflict). The queue holds 32 requests.
-- Send **used** percentages such as `{"percent5h":20,"percent7d":45,"provider":"Codex"}` to `/api/quota`. Both must be integers from 0 through 100. The snapshot is labeled custom and remains until the next successful official refresh or restart.
+- Send **used** percentages such as `{"percent5h":20,"percent7d":45,"provider":"Codex"}` to `/api/quota`. Both must be integers from 0 through 100. The custom snapshot stays until the same provider refreshes successfully or the app restarts. The default provider is Webhook.
+- Send `{"id":"custom-build-1","closed":true}` to `/api/event` to remove a session and deny its outstanding approvals. The `state` aliases are `closed`, `ended`, `session_end`, `sessionend` and `terminated`. Claude's `Stop` completes a turn. `SessionEnd` removes the session.
 
 To submit a build, run
 ```bash
@@ -148,8 +166,10 @@ NotchPulse/
 ## Privacy & Security
 
 - Local monitors read logs and open SQLite databases read-only. Switch off individual monitors in Settings to stop subsequent scans. Claude hooks remain independent of the local log toggle.
-- The listener binds to IPv4 loopback. Local processes can submit events and read `/api/status`, including session titles, without authentication. Use only on a trusted Mac. Keep the port private and verify approval details.
-- The optional `agy usage --json` command may contact the provider. It runs by default when installed. Disable official quota sync under Settings → Sources to stop future calls. Local token counts remain available when Antigravity log monitoring is enabled.
+- The listener binds to IPv4 loopback. Local processes can submit events and read `/api/status`, including titles, terminal and client identifiers, deep links, quota and balance summaries, without authentication. Use only on a trusted Mac. Keep the port private and verify approval details.
+- Enabled monitors inspect running apps, relevant processes for the current user, limited launch arguments, terminal ownership, session registries and locks to filter closed sessions. iTerm2 uses Apple Events.
+- Optional Codex sync uses `~/.codex/auth.json` with `chatgpt.com`. Claude uses `~/.claude/.credentials.json` or a Keychain entry accessible without user interaction with `api.anthropic.com`. DeepSeek uses an API key from the environment or `~/.dsh/.credentials.yaml` with `api.deepseek.com`. Direct account queries use fixed HTTPS endpoints and refuse redirects.
+- For local-only usage, turn off all account sync switches in Settings → Sources, including Antigravity. Disabling a provider cancels its refresh and discards late results. Requests already sent may still complete.
 - No analytics or crash-reporting SDKs.
 
 See the [review and acceptance checks (Chinese)](docs/review.zh-CN.md) for test coverage, sampling limits and manual checks.
