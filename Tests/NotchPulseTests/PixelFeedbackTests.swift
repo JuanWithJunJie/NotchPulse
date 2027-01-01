@@ -3,20 +3,67 @@ import XCTest
 @testable import NotchPulse
 
 final class PixelFeedbackTests: XCTestCase {
-    func testAllPosesFitTheSameGrid() {
-        let palette = Set(".+#=vo*")
-        for pose in PixelPose.allCases {
-            XCTAssertEqual(pose.rows.count, 9, "\(pose)")
-            for row in pose.rows {
-                XCTAssertEqual(row.count, 11, "\(pose) \(row)")
-                XCTAssertTrue(row.allSatisfy(palette.contains))
+    func testEveryCharacterHasFiveDistinctPosesAndNoEmptyAnimationFrames() throws {
+        var poses = Set<[UInt32]>()
+        for companion in Companion.allCases {
+            for activity: SessionActivityState in [.running, .waitingApproval, .completed, .error, .idle] {
+                for frame in 0..<48 {
+                    let pixels = CompanionArt(companion, state: activity, frame: frame).pixels
+                    XCTAssertEqual(pixels.count, 22 * 22)
+                    XCTAssertGreaterThan(pixels.filter { $0 != 0 }.count, 12)
+                    if frame == 19 { XCTAssertTrue(poses.insert(pixels).inserted) }
+                }
+                let image = try XCTUnwrap(PixelSprite.image(for: companion, pose: .init(activity: activity)))
+                XCTAssertEqual(image.width, 22)
+                XCTAssertEqual(image.height, 22)
+                XCTAssertFalse(image.shouldInterpolate)
             }
         }
-        XCTAssertNotEqual(PixelPose.heart.rows, PixelPose.star.rows)
+        XCTAssertEqual(poses.count, 20)
+    }
+
+    func testThreeSurprisesHaveDistinctKeyPosesForEveryCompanion() {
+        var poses = Set<[UInt32]>()
+        for companion in Companion.allCases {
+            for cue: PixelCue in [.heart, .star, .encore] {
+                let pose = CompanionPose.reaction(cue, phase: .accent, companion: companion)
+                XCTAssertEqual(pose.effect, cue)
+                let art = CompanionArt(companion, state: pose.activity, frame: pose.frame, effect: pose.effect)
+                XCTAssertTrue(poses.insert(art.pixels).inserted)
+                XCTAssertNotEqual(art.pixels, CompanionArt(companion, state: pose.activity, frame: pose.frame).pixels)
+            }
+        }
+    }
+
+    @MainActor
+    func testCompanionSelectionPersistsAndLeavesExistingSettingsAlone() {
+        let suite = "NotchPulseTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("街机", forKey: "np.soundTheme")
+        defaults.set(false, forKey: "np.soundEnabled")
+        defaults.set(0.67, forKey: "np.soundVolume")
+        defaults.set(true, forKey: "np.syncCodexQuota")
+        defaults.set(true, forKey: "np.syncDeepSeekQuota")
+        let state = AppState(defaults: defaults)
+        XCTAssertEqual(state.companion, .onigiri)
+        XCTAssertNil(defaults.object(forKey: "np.companion"))
+        for companion in Companion.allCases {
+            state.companion = companion
+            XCTAssertEqual(SoundService.shared.companion, companion)
+            let restored = AppState(defaults: defaults)
+            XCTAssertEqual(restored.companion, companion)
+            XCTAssertEqual(restored.soundTheme, .retroArcade)
+            XCTAssertFalse(restored.soundEnabled)
+            XCTAssertEqual(restored.soundVolume, 0.67, accuracy: 0.001)
+            XCTAssertTrue(restored.syncCodexQuota && restored.syncDeepSeekQuota)
+        }
+        defaults.set("missing", forKey: "np.companion")
+        XCTAssertEqual(AppState(defaults: defaults).companion, .onigiri)
     }
 
     func testAccentsAndReducedMotionSettleAtSameDeadline() {
-        for cue: PixelCue in [.click, .taskCompleted, .approval, .heart, .star] {
+        for cue: PixelCue in [.click, .taskCompleted, .approval, .heart, .star, .encore, .failure] {
             let reaction = PixelReaction(cue)
             let dates = reaction.dates(reduced: false)
             XCTAssertEqual(dates.count, PixelReaction.Phase.allCases.count)
@@ -45,9 +92,28 @@ final class PixelFeedbackTests: XCTestCase {
     }
 
     func testSynthesizedSoundsAreShortDecodableAndBounded() throws {
+        for arcade in [false, true] {
+            for companion in Companion.allCases {
+                try checkSounds(companion: companion, arcade: arcade)
+            }
+        }
+    }
+
+    func testCompanionCuesDoNotReuseAnotherCharactersSound() {
+        for arcade in [false, true] {
+            for cue: PixelCue in [.click, .encore, .failure, .heart, .star, .taskCompleted, .approval] {
+                let bank = Companion.allCases.map {
+                    SoundService.shared.synthesizedWav(cue, companion: $0, arcade: arcade)
+                }
+                XCTAssertEqual(Set(bank).count, Companion.allCases.count)
+            }
+        }
+    }
+
+    private func checkSounds(companion: Companion, arcade: Bool) throws {
         var sounds = Set<Data>()
         for cue in PixelCue.allCases {
-            let data = SoundService.shared.crystalWav(cue)
+            let data = SoundService.shared.synthesizedWav(cue, companion: companion, arcade: arcade)
             let player = try AVAudioPlayer(data: data)
             XCTAssertGreaterThan(player.duration, 0.05)
             XCTAssertLessThan(player.duration, 0.75)

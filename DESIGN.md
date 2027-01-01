@@ -63,7 +63,7 @@ components:
     description: "3-zone split header strictly flanking the physical MacBook Pro camera notch (185pt x 32pt) with clickable quota wing and 4 compact control icons."
     variants: ["hardware-notch", "external-display"]
   pixel-mascot:
-    description: "11x9 rounded-pixel animated companion conveying live agent intent at a glance across 5 states plus a serene resting completed mode."
+    description: "Four selectable 22×22 pixel companions with five activity states, low-motion poses and optional surprises."
     variants: ["running", "waitingApproval", "completed-celebrating", "completed-calm", "error", "idle"]
   session-row:
     description: "Compact accordion with fixed columns for the pixel companion, native provider icon, name, and recency. Highlight the current selection."
@@ -94,7 +94,7 @@ NotchPulse serves engineers, designers, and power users running parallel AI agen
 ### Core Experience Principles
 1. **Bezel-First Quietness** — Default collapsed into the black camera housing. Expand smoothly on hover (`65ms` enter / `220ms` leave), via global shortcut (`⌥Space`), or automatically for `10s` on genuine human-input or turn-completion events before folding back unobtrusively.
 2. **First-Person Signal Discipline** — Every pixel inside the expanded drawer earns its keep. If a task checklist is 100% done, hide it; if a question is already highlighted in the action card, never echo it above in gray text; if a session finished 12 hours ago, calm its animation and show truthful recency (`12h前`).
-3. **Playful Precision** — The 11×9 pixel companion and short audio cues convey activity without competing with the text.
+3. **Playful Precision** — The 22×22 pixel companion and short audio cues convey activity without competing with the text.
 4. **Authentic Brand Identity** — Never invent fake generic icons for connected tools. Load genuine macOS `.app` bundle icons (`NSWorkspace.shared.icon(forFile:)`) for Antigravity, Claude Code, Codex/ChatGPT, DeepSeek Harness, and iTerm2, while reserving the left edge for the unified pixel companion.
 
 ### Brand Mark & App Icon System
@@ -254,12 +254,12 @@ Inner components step down concentrically to maintain consistent optical thickne
 - **Right Wing**: Four `24×22pt` icon buttons spaced at `4pt`: Sound (`speaker.wave.2.fill`), Pin (`pin`), Settings (`gearshape.fill`), and Collapse (`chevron.up`).
 
 ### 2. Pixel Companion (`PixelMascotView`)
-Every pose uses the same 11×9 grid. Lit upper edges, darker feet, and a dark visor keep the eyes legible at 20pt. Snap cell boundaries to the display scale.
+The four characters share a 22×22 RGBA grid. Use nearest-neighbor sampling for the 20 pt session row, 22 pt notch, 32 pt empty state and enlarged Settings preview. The default is 饭团课长. The np.companion key stores a stable identifier independently of sound settings.
 
-- Running eyes scan in blue when the companion is active. A tap on a running session gets one wink. Idle eyes blink occasionally. Errors keep a still coral expression.
-- Human requests raise an amber hand at 200 ms. Completions raise both arms at 240 ms. These key poses share timing with the second sound attack in 琉璃. The brief motion settles into an informative still pose. The notch retains the green status for 25 seconds when no higher-priority work needs the space. Completed rows settle into the calm variant after five minutes.
-- Reduce Motion shows the key pose without cycling frames. Reopening the drawer never restarts a celebration.
-- The companion in Settings and the empty state alternates a heart and a shooting star on activation. Session and approval controls have no hidden actions.
+- The rice ball raises a sign, the puffer inflates, the octopus types and the radish kicks its feet when stuck. Demo all five states in 设置 → 像素伙伴 without sending test events. The live octopus types faster for five or more running sessions.
+- Approval and completion accents occur at 200 and 240 ms. Only hovered or expanded rows loop. Reduce Motion shows a key pose. The first scan is silent. A new failure can appear for eight seconds without opening the drawer. Requests and running work take priority.
+- 琉璃 and 街机 synthesize a short character-specific accent. The other themes keep their system cues for ordinary interactions. Animation ticks never play audio.
+- Clicking the companion in Settings or the empty list cycles through a heart, a star and a character-specific surprise. Keep session and approval controls free of hidden gestures.
 
 ### 3. Session Accordion Row (`SessionAccordionRowView`)
 - Keep the 20pt companion, title, and trailing columns in the same positions across hover and selection. Animate running rows on hover and selection. Brief event reactions belong to the originating session.

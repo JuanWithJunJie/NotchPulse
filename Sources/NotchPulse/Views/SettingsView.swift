@@ -3,6 +3,7 @@ import AppKit
 
 private enum SettingsTab: String, CaseIterable {
     case general = "通用"
+    case companion = "像素伙伴"
     case sources = "监听源"
     case hooks = "Hooks & 测试"
 }
@@ -69,6 +70,8 @@ struct SettingsView: View {
         switch selectedTab {
         case .general:
             generalTab
+        case .companion:
+            CompanionSettingsView()
         case .sources:
             sourcesTab
         case .hooks:

@@ -2,17 +2,20 @@ import Foundation
 
 /// The second attack in the glass sound coincides with the key pose.
 enum PixelCue: String, CaseIterable {
-    case expand, collapse, click, stepDone, taskCompleted, approval, allow, deny, heart, star
+    case expand, collapse, click, stepDone, taskCompleted, approval, allow, deny, heart, star, encore, failure
 
     var accent: TimeInterval {
         switch self {
         case .approval: return 0.20
         case .taskCompleted: return 0.24
+        case .encore, .failure: return 0.20
         case .heart: return 0.28
         case .star: return 0.32
         default: return 0.08
         }
     }
+
+    var isSurprise: Bool { self == .heart || self == .star || self == .encore }
 
     var isAlert: Bool { self == .approval || self == .taskCompleted }
 
@@ -25,6 +28,7 @@ enum PixelCue: String, CaseIterable {
         case .approval: return .waitingApproval
         case .taskCompleted: return .completed
         case .click: return .running
+        case .failure: return .error
         default: return .idle
         }
     }

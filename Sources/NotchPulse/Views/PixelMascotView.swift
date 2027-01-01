@@ -1,109 +1,36 @@
 import SwiftUI
 
-/// All poses share an 11 x 9 grid. The visor gives the eyes contrast even at menu bar size.
-enum PixelPose: CaseIterable {
-    case rest, blink, lookLeft, lookRight, crouch, lifted, smiling, celebrate, glint
-    case listening, waving, concerned, wink, smallHeart, heart, trail, star, twinkle
+/// Short reactions use the same frames as the ambient cycle. A static tile
+/// always shows the readable pose, including the sign and the inflated fish.
+struct CompanionPose: Equatable {
+    let activity: SessionActivityState
+    var frame = 19
+    var effect: PixelCue?
 
-    // + lit edge, # body, = shadow, v visor, o eye, * spark.
-    var rows: [String] {
-        switch self {
-        case .rest, .blink, .lookLeft, .lookRight, .listening, .concerned, .wink:
-            let eyes: String
-            switch self {
-            case .lookLeft: eyes = ".#ovvvovv#."
-            case .lookRight: eyes = ".#vvovvvo#."
-            case .wink: eyes = ".#vvvvvov#."
-            case .blink: eyes = ".#vvvvvvv#."
-            case .concerned: eyes = ".#vvovovv#."
-            default: eyes = ".#vovvvov#."
+    static func reaction(_ cue: PixelCue, phase: PixelReaction.Phase, companion: Companion) -> Self {
+        let activity: SessionActivityState
+        if cue == .encore {
+            switch companion {
+            case .onigiri: activity = .completed
+            case .puffer: activity = .waitingApproval
+            case .octopus: activity = .running
+            case .radish: activity = .error
             }
-            let lowerEyes: String
-            switch self {
-            case .wink: lowerEyes = ".#oovvvov#."
-            case .blink: lowerEyes = ".#oovvvoo#."
-            case .concerned: lowerEyes = ".#vovvvov#."
-            default: lowerEyes = eyes
-            }
-            let feet: String
-            switch self {
-            case .lookLeft: feet = "..==...=..."
-            case .lookRight: feet = "...=...==.."
-            default: feet = "..==...==.."
-            }
-            return [
-                self == .listening ? ".........*." : "...........",
-                "...+...+...", "..+++++++..", ".#########.", eyes, lowerEyes,
-                self == .listening ? ".=#######+#" : ".=#######=.",
-                "..=======..", feet
-            ]
-        case .crouch:
-            return [
-                "...........", "...........", "...+...+...", "..+++++++..", ".#########.",
-                ".#vvvvvvv#.", ".#oovvvoo#.", "..#######..", "..==...==.."
-            ]
-        case .lifted:
-            return [
-                "...+...+...", "..+++++++..", ".#########.", ".#vovvvov#.", ".#vovvvov#.",
-                ".=#######=.", "..=======..", "...=...=...", "..........."
-            ]
-        case .waving:
-            return [
-                ".*.+..+....", "..++++++..+", ".#######..+", ".#vovvov##.",
-                ".#vovvov#..", ".=######=..", "..======...", "..=....=...", "..........."
-            ]
-        case .smiling, .celebrate, .glint:
-            let up = self != .smiling
-            let spark = self == .celebrate ? "*..+...+..*" : "...+.*.+..."
-            return [
-                up ? spark : "...........",
-                up ? (self == .glint ? ".*+++++++*." : "..+++++++..") : "...+...+...",
-                up ? ".#########." : "..+++++++..",
-                up ? ".#vovvvov#." : ".#########.",
-                up ? "+#ovovovo#+" : ".#vovvvov#.",
-                up ? ".=#######=." : ".#ovovovo#.",
-                up ? "..=======.." : ".=#######=.",
-                up ? "..=.....=.." : "..=======..",
-                up ? "..........." : "..==...==.."
-            ]
-        case .smallHeart:
-            return [
-                "...........", "...........", "....#.#....", "...#++##...", "...#####...",
-                "....###....", ".....=.....", "...........", "..........."
-            ]
-        case .heart:
-            return [
-                "...........", "..++...++..", ".+oo+.+###.", ".+o######=.", ".########=.",
-                "..######=..", "...####=...", "....##=....", ".....=....."
-            ]
-        case .trail:
-            return [
-                "...........", "...........", "...........", "...........", ".......*...",
-                ".....*+o+..", "...+#..*...", ".==........", "..........."
-            ]
-        case .star:
-            return [
-                "......*....", ".....+o+...", "...++ooo++.", ".....+o+...", "...+#.*....",
-                "..+#.......", ".#.........", "=..........", "..........."
-            ]
-        case .twinkle:
-            return [
-                "...........", "........*..", ".......*o*.", "........*..", "...........",
-                ".....+.....", "..=........", "...........", "..........."
-            ]
+        } else if cue == .heart || cue == .star {
+            activity = .completed
+        } else {
+            activity = cue.activity
         }
-    }
-
-    static func reaction(_ cue: PixelCue, phase: PixelReaction.Phase) -> Self {
-        let poses: [Self]
-        switch cue {
-        case .taskCompleted: poses = [.crouch, .lifted, .celebrate, .glint, .smiling, .smiling]
-        case .approval: poses = [.lookRight, .listening, .waving, .listening, .waving, .listening]
-        case .heart: poses = [.wink, .smallHeart, .heart, .heart, .smallHeart, .rest]
-        case .star: poses = [.lookLeft, .trail, .star, .star, .twinkle, .rest]
-        default: poses = [.rest, .crouch, .wink, .wink, .rest, .rest]
+        let frames: [Int]
+        switch activity {
+        case .completed: frames = [0, 1, 3, 6, 8, 19]
+        case .waitingApproval: frames = [0, 7, 15, 18, 20, 19]
+        case .error: frames = [0, 7, 14, 16, 18, 19]
+        case .running, .idle: frames = [0, 2, 10, 13, 15, 19]
         }
-        return poses[phase.rawValue]
+        let visible = phase == .accent || phase == .sustain || phase == .release
+        return Self(activity: activity, frame: frames[phase.rawValue],
+                    effect: visible && cue.isSurprise ? cue : nil)
     }
 }
 
@@ -113,17 +40,10 @@ struct PixelMascotView: View {
     var calm = false
     var animated = true
     var reaction: PixelReaction?
+    var demo = false
 
+    @EnvironmentObject private var model: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var restingPose: PixelPose {
-        switch state {
-        case .running, .idle: return .rest
-        case .waitingApproval: return .listening
-        case .completed: return calm ? .rest : .smiling
-        case .error: return .concerned
-        }
-    }
 
     var body: some View {
         if let reaction, reaction.phase(at: .now, reduced: reduceMotion) != .rest {
@@ -132,7 +52,7 @@ struct PixelMascotView: View {
                 if phase == .rest {
                     ambient
                 } else {
-                    sprite(.reaction(reaction.cue, phase: phase), activity: reaction.cue.activity)
+                    sprite(.reaction(reaction.cue, phase: phase, companion: model.companion))
                 }
             }
             .id(reaction.start)
@@ -142,79 +62,81 @@ struct PixelMascotView: View {
     }
 
     @ViewBuilder private var ambient: some View {
-        if animated && !reduceMotion && (state == .running || state == .idle) {
-            TimelineView(.animation(minimumInterval: 0.20)) { tick in
-                let frame = Int(tick.date.timeIntervalSinceReferenceDate * 5)
-                let scan: [PixelPose] = [.rest, .lookRight, .lookRight, .rest, .rest, .lookLeft, .lookLeft, .rest]
-                let blink: PixelPose = frame % 26 == 25 ? .blink : .rest
-                sprite(state == .running ? scan[frame % scan.count] : blink, activity: state)
+        if animated && !reduceMotion && !calm && (demo || state == .running || state == .idle ||
+            (state == .error && model.companion == .radish) ||
+            (state == .waitingApproval && model.companion == .puffer)) {
+            let interval = cadence
+            TimelineView(.animation(minimumInterval: interval)) { tick in
+                let time = tick.date.timeIntervalSinceReferenceDate
+                let frame = state == .idle ? (Int(time / interval) % 2) * 8 : Int(time / interval) % 48
+                sprite(CompanionPose(activity: state, frame: frame))
             }
         } else {
-            sprite(restingPose, activity: state)
+            sprite(CompanionPose(activity: state))
         }
     }
 
-    private func sprite(_ pose: PixelPose, activity: SessionActivityState) -> some View {
-        PixelSprite(pose: pose, activity: activity, size: size)
+    private var cadence: TimeInterval {
+        if state == .idle { return 1.2 }
+        if demo { return 0.10 }
+        if state == .waitingApproval { return 0.32 }
+        if state == .running && model.companion == .octopus &&
+            model.sessions.filter({ $0.state == .running }).count >= 5 { return 0.10 }
+        return 0.20
+    }
+
+    private func sprite(_ pose: CompanionPose) -> some View {
+        PixelSprite(companion: model.companion, pose: pose, size: size)
     }
 }
 
 struct PixelSprite: View {
-    let pose: PixelPose
-    let activity: SessionActivityState
+    let companion: Companion
+    let pose: CompanionPose
     let size: CGFloat
-    @Environment(\.displayScale) private var scale
 
-    private var ink: (base: UInt32, light: UInt32, shade: UInt32) {
-        switch pose {
-        case .heart, .smallHeart: return (0xFF729F, 0xFFB6CE, 0xCC416D)
-        case .trail, .star, .twinkle: return (0x9B84FF, 0xC1B6FF, 0x6753C7)
-        default: break
-        }
-        switch activity {
-        case .running: return (0x5CA8FF, 0xA5DBFF, 0x3774D4)
-        case .waitingApproval: return (0xFABD3D, 0xFFE5A2, 0xCA7920)
-        case .completed: return (0x3DDB8F, 0xA0F5CA, 0x19996B)
-        case .error: return (0xF56166, 0xFFB2A9, 0xBA414D)
-        case .idle: return (0x94A3BD, 0xDCE6F7, 0x60718E)
-        }
+    // Cache only rendered frames. Each is 1.9 KB, independent of output scale.
+    private static let frames: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.countLimit = 240
+        return cache
+    }()
+
+    static func image(for companion: Companion, pose: CompanionPose) -> CGImage? {
+        let key = "\(companion.rawValue):\(pose.activity.rawValue):\(pose.frame):\(pose.effect?.rawValue ?? "-")" as NSString
+        if let image = frames.object(forKey: key) { return image }
+        let side = CompanionArt.side
+        let art = CompanionArt(companion, state: pose.activity, frame: pose.frame, effect: pose.effect)
+        let bytes = art.pixels.withUnsafeBytes { Data($0) }
+        guard let provider = CGDataProvider(data: bytes as CFData),
+              let image = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+        frames.setObject(image, forKey: key)
+        return image
     }
 
     var body: some View {
-        let palette = ink
-        return Canvas { context, bounds in
-            // Snap both edges to backing pixels, so adjoining cells share one edge on 1x and 2x screens.
-            let cell = min(bounds.width / 11, bounds.height / 9)
-            func edge(_ index: Int) -> CGFloat {
-                (CGFloat(index) * cell * scale).rounded() / scale
-            }
-            for (y, row) in pose.rows.enumerated() {
-                for (x, pixel) in row.enumerated() {
-                    let color: Color
-                    switch pixel {
-                    case "#": color = Color(hex: palette.base)
-                    case "+": color = Color(hex: palette.light)
-                    case "=": color = Color(hex: palette.shade)
-                    case "v": color = Color(hex: 0x101623)
-                    case "o", "*": color = .white
-                    default: continue
-                    }
-                    let rect = CGRect(x: edge(x), y: edge(y),
-                                      width: edge(x + 1) - edge(x), height: edge(y + 1) - edge(y))
-                    context.fill(Path(rect), with: .color(color), style: FillStyle(antialiased: false))
-                }
-            }
+        if let image = Self.image(for: companion, pose: pose) {
+            Image(decorative: image, scale: 1)
+                .resizable()
+                .interpolation(.none)
+                .frame(width: size, height: size)
+                .transaction { $0.animation = nil }
+                .accessibilityHidden(true)
         }
-        .frame(width: size, height: size * 9 / 11)
-        .accessibilityHidden(true)
     }
 }
 
-/// Play is confined to the empty state and Settings. No gesture competes with a session or approval.
+/// Only used in previews and the empty list. Never intercepts session or approval taps.
 struct CompanionButton: View {
     @EnvironmentObject var state: AppState
     let size: CGFloat
     var preview: PixelReaction?
+    var activity: SessionActivityState = .idle
+    var demo = false
     @State private var surprise: PixelReaction?
 
     private var latest: PixelReaction? {
@@ -222,19 +144,28 @@ struct CompanionButton: View {
         return surprise
     }
 
+    private var next: PixelCue {
+        switch surprise?.cue {
+        case .heart: return .star
+        case .star: return .encore
+        default: return .heart
+        }
+    }
+
     var body: some View {
         Button {
-            let cue: PixelCue = surprise?.cue == .heart ? .star : .heart
+            let cue = next
             surprise = PixelReaction(cue)
             if state.soundEnabled { SoundService.shared.play(cue) }
         } label: {
-            PixelMascotView(state: .idle, size: size, reaction: latest)
+            PixelMascotView(state: activity, size: size, reaction: latest, demo: demo)
                 .frame(width: size + 8, height: size)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("和像素伙伴打招呼")
-        .accessibilityHint(surprise?.cue == .heart ? "再点一下看流星" : "点一下看爱心")
-        .help("点一下，和像素伙伴打招呼")
+        .accessibilityLabel("和\(state.companion.name)打招呼")
+        .accessibilityHint(next == .heart ? "点一下看爱心" : next == .star ? "再点一下看流星" : "再点一下看专属彩蛋")
+        .help("点一下，和\(state.companion.name)打招呼")
+        .onChange(of: state.companion) { _, _ in surprise = nil }
     }
 }

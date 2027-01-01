@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 
 private enum PrefKey {
+    static let companion = "np.companion"
     static let soundEnabled = "np.soundEnabled"
     static let alertsOnly = "np.alertsOnly"
     static let soundVolume = "np.soundVolume"
@@ -44,6 +45,12 @@ final class AppState: ObservableObject {
     @Published var autoCollapseInterval: DateInterval?
 
     // Persisted Preferences
+    @Published var companion: Companion {
+        didSet {
+            defaults.set(companion.rawValue, forKey: PrefKey.companion)
+            SoundService.shared.companion = companion
+        }
+    }
     @Published var soundEnabled: Bool {
         didSet {
             defaults.set(soundEnabled, forKey: PrefKey.soundEnabled)
@@ -195,6 +202,29 @@ final class AppState: ObservableObject {
     @Published var activePeekEvent: PeekEvent?
     @Published var recentlyCompletedUntil: Date? = nil
     @Published private(set) var lastReaction: PixelReaction?
+    @Published private var recentFailure: PixelReaction?
+
+    var islandActivity: SessionActivityState {
+        if waitingHumanCount > 0 { return .waitingApproval }
+        if sessions.contains(where: { $0.state == .running }) { return .running }
+        if let id = recentFailure?.sessionID, sessions.contains(where: { $0.id == id && $0.state == .error }) {
+            return .error
+        }
+        return hasRecentlyCompleted ? .completed : .idle
+    }
+
+    // A new failure gets a short reaction without opening the drawer or changing selection.
+    // A stale scan, a repeated error or a simultaneous approval must not trigger it.
+    private func showFailure(_ session: AgentSession) {
+        guard waitingHumanCount == 0, session.updatedAt >= visibilityCutoff(at: Date()) else { return }
+        let failure = PixelReaction(.failure, sessionID: session.id)
+        recentFailure = failure
+        lastReaction = failure
+        if soundEnabled { SoundService.shared.play(.failure) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            if self?.recentFailure == failure { self?.recentFailure = nil }
+        }
+    }
 
     private func signal(_ cue: PixelCue, sessionID: String) {
         // A simultaneous completion must not cut a visible request's wave short.
@@ -265,6 +295,10 @@ final class AppState: ObservableObject {
             PrefKey.serverPort: 17890
         ])
 
+        let savedCompanion = defaults.string(forKey: PrefKey.companion).flatMap(Companion.init(rawValue:))
+        let initialCompanion = savedCompanion ?? .onigiri
+        self.companion = initialCompanion
+        SoundService.shared.companion = initialCompanion
         self.soundEnabled = defaults.bool(forKey: PrefKey.soundEnabled)
         self.alertsOnly = defaults.bool(forKey: PrefKey.alertsOnly)
         let savedVol = defaults.double(forKey: PrefKey.soundVolume)
@@ -403,6 +437,7 @@ final class AppState: ObservableObject {
         let previous = lastScan[sourceKey]?.filter { now.timeIntervalSince($0.value.observedAt) < 120 }
         var current = previous ?? [:]
         var target: AgentSession?
+        var failure: AgentSession?
         var stepDone = false
         for session in updated {
             let signal = Signal(state: session.state, token: session.eventToken, done: session.doneCount, observedAt: now)
@@ -419,6 +454,9 @@ final class AppState: ObservableObject {
             case .completed where prior == nil || prior?.state == .running ||
                     prior?.state == .waitingApproval || (newToken && prior?.token != nil):
                 break
+            case .error where prior?.state == .running || prior?.state == .waitingApproval:
+                if session.updatedAt > (failure?.updatedAt ?? .distantPast) { failure = session }
+                continue
             case .running:
                 if let prior, signal.done > prior.done { stepDone = true }
                 continue
@@ -434,6 +472,8 @@ final class AppState: ObservableObject {
         lastScan[sourceKey] = current
         if let target {
             notifySessionEvent(session: target, kind: target.state)
+        } else if let failure {
+            showFailure(failure)
         } else if stepDone && soundEnabled {
             SoundService.shared.play(.stepDone)
         }
@@ -560,6 +600,8 @@ final class AppState: ObservableObject {
             notifySessionEvent(session: session, kind: .waitingApproval)
         } else if session.state == .completed && (previous?.state == .running || previous?.state == .waitingApproval) {
             notifySessionEvent(session: session, kind: .completed)
+        } else if session.state == .error && (previous?.state == .running || previous?.state == .waitingApproval) {
+            showFailure(session)
         }
     }
 

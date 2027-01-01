@@ -94,10 +94,7 @@ struct NotchRootView: View {
     var onTapCollapsed: () -> Void
     var onApprovalVisibilityChanged: (PendingApproval, Bool) -> Void
 
-    /// Strictly prioritizes live actionable states for the collapsed notch ears:
-    /// 1. Waiting / Asking (问询) -> amber asking pixel animation
-    /// 2. Running (运行中) -> blue working pixel animation + live waveform
-    /// 3. Recently Completed (完成) -> emerald celebrating pixel animation
+    /// The right-side progress counter follows the first running session.
     private var primarySessionForEar: AgentSession? {
         if let waiting = state.sessions.first(where: { $0.state == .waitingApproval }) {
             return waiting
@@ -111,13 +108,7 @@ struct NotchRootView: View {
         return state.activeSession ?? state.sessions.first
     }
 
-    private var earActivityState: SessionActivityState {
-        if state.waitingHumanCount > 0 { return .waitingApproval }
-        if state.sessions.contains(where: { $0.state == .running }) { return .running }
-        if state.hasRecentlyCompleted { return .completed }
-        // Return cleanly to serene resting idle once nothing is running/waiting/recently completed.
-        return .idle
-    }
+    private var earActivityState: SessionActivityState { state.islandActivity }
 
     private var collapsedWidth: CGFloat {
         (state.hasHardwareNotch ? state.hardwareNotchWidth : 154) + 118
@@ -269,6 +260,10 @@ struct NotchRootView: View {
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundColor(Color(red: 0.58, green: 0.80, blue: 1.0))
                     }
+                } else if earActivityState == .error {
+                    Label("错误", systemImage: "exclamationmark.circle.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color(hex: 0xFF8387))
                 } else if earActivityState == .completed {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 10.5))
