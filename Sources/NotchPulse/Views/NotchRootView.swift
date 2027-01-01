@@ -45,26 +45,44 @@ struct NotchShape: Shape {
 
 struct MiniPulseWaveform: View {
     let color: Color
-    @State private var phase: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if reduceMotion {
+            bars(false)
+        } else {
+            PhaseAnimator([false, true]) { phase in
+                bars(phase)
+            } animation: { _ in .easeInOut(duration: 0.55) }
+        }
+    }
+
+    private func bars(_ phase: Bool) -> some View {
         HStack(spacing: 1.8) {
-            Capsule()
-                .fill(color)
-                .frame(width: 2, height: phase ? 9 : 4)
-            Capsule()
-                .fill(color)
-                .frame(width: 2, height: phase ? 5 : 11)
-            Capsule()
-                .fill(color)
-                .frame(width: 2, height: phase ? 10 : 5)
+            Capsule().scaleEffect(y: phase ? 0.8 : 0.4)
+            Capsule().scaleEffect(y: phase ? 0.45 : 1)
+            Capsule().scaleEffect(y: phase ? 0.9 : 0.45)
         }
-        .frame(height: 12)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) {
-                phase = true
-            }
+        .foregroundStyle(color)
+        .frame(width: 9.6, height: 11)
+    }
+}
+
+private struct PeekProgress: View {
+    let interval: DateInterval
+    let attention: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.periodic(from: interval.start, by: reduceMotion ? 1 : 0.1)) { tick in
+            let fraction = interval.end.timeIntervalSince(tick.date) / interval.duration
+            Capsule()
+                .fill(Color(hex: attention ? 0xFABD3D : 0x3DDB8F))
+                .scaleEffect(x: min(1, max(0, fraction)), anchor: .leading)
+                .animation(reduceMotion ? nil : .linear(duration: 0.1), value: fraction)
         }
+        .frame(height: 2)
+        .accessibilityHidden(true)
     }
 }
 
@@ -76,10 +94,7 @@ struct NotchRootView: View {
     var onTapCollapsed: () -> Void
     var onApprovalVisibilityChanged: (PendingApproval, Bool) -> Void
 
-    /// Strictly prioritizes live actionable states for the collapsed notch ears:
-    /// 1. Waiting / Asking (问询) -> amber asking pixel animation
-    /// 2. Running (运行中) -> blue working pixel animation + live waveform
-    /// 3. Recently Completed (完成) -> emerald celebrating pixel animation
+    /// The right-side progress counter follows the first running session.
     private var primarySessionForEar: AgentSession? {
         if let waiting = state.sessions.first(where: { $0.state == .waitingApproval }) {
             return waiting
@@ -93,23 +108,10 @@ struct NotchRootView: View {
         return state.activeSession ?? state.sessions.first
     }
 
-    private var earActivityState: SessionActivityState {
-        if state.waitingHumanCount > 0 { return .waitingApproval }
-        if state.sessions.contains(where: { $0.state == .running }) { return .running }
-        if state.hasRecentlyCompleted { return .completed }
-        // Return cleanly to serene resting idle once nothing is running/waiting/recently completed.
-        return .idle
-    }
-
-    /// ALWAYS keep the sleek notch ears visible so the companion never looks vanished/hidden!
-    private var shouldShowEars: Bool { true }
+    private var earActivityState: SessionActivityState { state.islandActivity }
 
     private var collapsedWidth: CGFloat {
-        let base = state.hasHardwareNotch ? state.hardwareNotchWidth : 154
-        if shouldShowEars {
-            return base + 118
-        }
-        return state.hasHardwareNotch ? base : 138
+        (state.hasHardwareNotch ? state.hardwareNotchWidth : 154) + 118
     }
 
     private var collapsedHeight: CGFloat {
@@ -132,82 +134,75 @@ struct NotchRootView: View {
         NotchShape(topFlareRadius: topFlare, bottomCornerRadius: bottomRadius)
     }
 
+    // Give the bezel time to clear the outer controls before showing the text.
+    private var drawerTransition: AnyTransition {
+        guard !reduceMotion, state.activeApproval == nil else { return .identity }
+        return .asymmetric(
+            insertion: .opacity.animation(.easeOut(duration: 0.12).delay(0.11)),
+            removal: .opacity.animation(.easeOut(duration: 0.07))
+        )
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
-            // Dynamic intrinsic container: NEVER manually clips expanded height!
-            Group {
-                if state.isExpanded {
-                    expandedContent
-                        .frame(width: expandedWidth - topFlare * 2)
-                        .padding(.horizontal, topFlare)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
-                } else {
-                    collapsedContent
-                        .frame(width: collapsedWidth - topFlare * 2, height: collapsedHeight)
-                        .padding(.horizontal, topFlare)
-                        .transition(.opacity)
-                }
+            if state.isExpanded {
+                expandedContent
+                    .frame(width: expandedWidth - topFlare * 2)
+                    .padding(.horizontal, topFlare)
+                    .transition(drawerTransition)
+            } else {
+                collapsedContent
+                    .frame(width: collapsedWidth - topFlare * 2, height: collapsedHeight)
+                    .padding(.horizontal, topFlare)
+                    .transition(reduceMotion ? .identity : .opacity.animation(.easeOut(duration: 0.10)))
             }
-            .background(
-                GeometryReader { proxy in
-                    Color.clear
-                        .onAppear { reportSize(proxy.size) }
-                        .onChange(of: proxy.size) { _, newSize in reportSize(newSize) }
-                }
-            )
-            .background(
-                notchShape
-                    .fill(
-                        state.isExpanded
-                            ? Color(red: 0.045, green: 0.05, blue: 0.062).opacity(0.985)
-                            : Color.black
-                    )
-            )
-            .overlay(alignment: .bottom) {
-                if state.isExpanded, let progress = state.autoCollapseProgress {
-                    GeometryReader { geo in
-                        Rectangle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        state.waitingHumanCount > 0 ? Color(hex: 0xF59E0B) : Color(hex: 0x34D399),
-                                        Color(hex: 0x60A5FA)
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(0, geo.size.width * progress), height: 2)
-                            .animation(.linear(duration: 0.1), value: progress)
-                    }
-                    .frame(height: 2)
+        }
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { reportSize(proxy.size) }
+                    .onChange(of: proxy.size) { _, newSize in reportSize(newSize) }
+            }
+        )
+        .background(
+            notchShape
+                .fill(
+                    state.isExpanded
+                        ? Color(red: 0.045, green: 0.05, blue: 0.062).opacity(0.985)
+                        : Color.black
+                )
+        )
+        .overlay(alignment: .bottom) {
+            if state.isExpanded, let interval = state.autoCollapseInterval {
+                PeekProgress(interval: interval, attention: state.waitingHumanCount > 0)
+                    .id(interval)
                     .padding(.horizontal, topFlare + 16)
-                }
             }
-            .clipShape(notchShape)
-            .overlay(
-                notchShape
-                    .stroke(
-                        borderColor,
-                        lineWidth: state.isExpanded ? 1.0 : (shouldShowEars ? 0.85 : 0.0)
-                    )
-            )
-            .shadow(
-                color: Color.black.opacity(state.isExpanded ? 0.60 : (shouldShowEars ? 0.30 : 0.0)),
-                radius: state.isExpanded ? 24 : 6,
-                x: 0,
-                y: state.isExpanded ? 10 : 2
-            )
-            .animation(.spring(response: 0.30, dampingFraction: 0.84), value: state.isExpanded)
-            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: state.selectedSessionId)
-            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: state.sessions.count)
-            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: state.showSettings)
-            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: state.showUsageDetail)
-            .animation(.spring(response: 0.30, dampingFraction: 0.84), value: shouldShowEars)
-            .onTapGesture {
-                if !state.isExpanded {
-                    onTapCollapsed()
-                }
+        }
+        .clipShape(notchShape)
+        .overlay(
+            notchShape
+                .stroke(
+                    borderColor,
+                    lineWidth: state.isExpanded ? 1.0 : 0.85
+                )
+        )
+        .shadow(
+            color: Color.black.opacity(state.isExpanded ? 0.60 : 0.30),
+            radius: state.isExpanded ? 24 : 6,
+            x: 0,
+            y: state.isExpanded ? 10 : 2
+        )
+        // Keep the active approval visible as soon as its shortcuts are registered.
+        .animation(state.activeApproval == nil ? .smooth(duration: 0.26) : nil, value: state.isExpanded)
+        .animation(.smooth(duration: 0.20), value: state.selectedSessionId)
+        .animation(.smooth(duration: 0.20), value: state.sessions.count)
+        .animation(.smooth(duration: 0.20), value: state.expandAllTasks)
+        .animation(.smooth(duration: 0.20), value: state.showSettings)
+        .animation(.smooth(duration: 0.20), value: state.showUsageDetail)
+        .onTapGesture {
+            if !state.isExpanded {
+                onTapCollapsed()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -241,74 +236,61 @@ struct NotchRootView: View {
 
     private var collapsedContent: some View {
         HStack(spacing: 0) {
-            if shouldShowEars {
-                // Left ear: ALWAYS the animated pixel-art companion (running / asking / completed)!
-                HStack(spacing: 4) {
-                    PixelMascotView(state: earActivityState, size: 22)
-                }
-                .frame(width: 40, alignment: .center)
+            PixelMascotView(state: earActivityState, size: 22, reaction: state.reaction(for: earActivityState))
+                .frame(width: 40)
 
-                Spacer(minLength: state.hasHardwareNotch ? (state.hardwareNotchWidth + 8) : 44)
+            Spacer(minLength: state.hasHardwareNotch ? (state.hardwareNotchWidth + 8) : 44)
 
-                // Right ear: matching live status indicator for all 3 states
-                HStack(spacing: 4) {
-                    if state.waitingHumanCount > 0 {
-                        Circle()
-                            .fill(Color(red: 0.98, green: 0.78, blue: 0.32))
-                            .frame(width: 6, height: 6)
-                        Text(state.waitingHumanCount > 1 ? "待\(state.waitingHumanCount)" : "问询")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(Color(red: 0.98, green: 0.80, blue: 0.38))
-                    } else if earActivityState == .running {
-                        MiniPulseWaveform(color: Color(red: 0.40, green: 0.68, blue: 1.0))
-                        if let session = primarySessionForEar, session.unfinishedCount > 0 {
-                            Text("\(session.doneCount)/\(session.tasks.count)")
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                .foregroundColor(.white.opacity(0.86))
-                        } else {
-                            Text("运行")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundColor(Color(red: 0.58, green: 0.80, blue: 1.0))
-                        }
-                    } else if earActivityState == .completed {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(Color(red: 0.28, green: 0.86, blue: 0.56))
-                        Text("完成")
-                            .font(.system(size: 9.8, weight: .bold))
-                            .foregroundColor(Color(red: 0.36, green: 0.90, blue: 0.62))
+            HStack(spacing: 4) {
+                if state.waitingHumanCount > 0 {
+                    Circle()
+                        .fill(Color(red: 0.98, green: 0.78, blue: 0.32))
+                        .frame(width: 6, height: 6)
+                    Text(state.waitingHumanCount > 1 ? "待\(state.waitingHumanCount)" : "问询")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(Color(red: 0.98, green: 0.80, blue: 0.38))
+                } else if earActivityState == .running {
+                    MiniPulseWaveform(color: Color(red: 0.40, green: 0.68, blue: 1.0))
+                    if let session = primarySessionForEar, session.unfinishedCount > 0 {
+                        Text("\(session.doneCount)/\(session.tasks.count)")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.86))
                     } else {
-                        // Calm resting indicator when idle/all-done so the notch never turns empty black
-                        if !state.sessions.isEmpty {
-                            Circle()
-                                .fill(Color(red: 0.32, green: 0.82, blue: 0.56).opacity(0.75))
-                                .frame(width: 5.5, height: 5.5)
-                            Text("\(state.sessions.count)")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundColor(.white.opacity(0.68))
-                        } else {
-                            Circle()
-                                .fill(Color.white.opacity(0.30))
-                                .frame(width: 5, height: 5)
-                            Text("待命")
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundColor(.white.opacity(0.45))
-                        }
+                        Text("运行")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(Color(red: 0.58, green: 0.80, blue: 1.0))
+                    }
+                } else if earActivityState == .error {
+                    Label("错误", systemImage: "exclamationmark.circle.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color(hex: 0xFF8387))
+                } else if earActivityState == .completed {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(Color(red: 0.28, green: 0.86, blue: 0.56))
+                    Text("完成")
+                        .font(.system(size: 9.8, weight: .bold))
+                        .foregroundColor(Color(red: 0.36, green: 0.90, blue: 0.62))
+                } else {
+                    // Calm resting indicator when idle/all-done so the notch never turns empty black
+                    if !state.sessions.isEmpty {
+                        Circle()
+                            .fill(Color(red: 0.32, green: 0.82, blue: 0.56).opacity(0.75))
+                            .frame(width: 5.5, height: 5.5)
+                        Text("\(state.sessions.count)")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.68))
+                    } else {
+                        Circle()
+                            .fill(Color.white.opacity(0.30))
+                            .frame(width: 5, height: 5)
+                        Text("待命")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundColor(.white.opacity(0.62))
                     }
                 }
-                .frame(width: 54, alignment: .center)
-            } else if !state.hasHardwareNotch {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(Color.white.opacity(0.28))
-                        .frame(width: 5, height: 5)
-                    Text("NotchPulse")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.white.opacity(0.5))
-                }
-            } else {
-                Color.clear
             }
+            .frame(width: 54, alignment: .center)
         }
         .padding(.horizontal, 4)
     }
@@ -341,7 +323,7 @@ struct NotchRootView: View {
                         )
                 )
                 .padding(.horizontal, 12)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(.opacity)
             }
 
             // A single, stationary banner keeps mouse and keyboard decisions
@@ -361,6 +343,8 @@ struct NotchRootView: View {
                 drawerContent.fixedSize(horizontal: false, vertical: true)
                 ScrollView(.vertical) { drawerContent }
             }
+            .id(drawerPage)
+            .transition(.opacity)
 
             if let toast = state.lastToastMessage {
                 HStack(spacing: 6) {
@@ -380,15 +364,24 @@ struct NotchRootView: View {
         .padding(.bottom, 10)
     }
 
+    private enum DrawerPage { case settings, usage, sessions }
+
+    private var drawerPage: DrawerPage {
+        if state.showSettings { return .settings }
+        if state.showUsageDetail { return .usage }
+        return .sessions
+    }
+
     @ViewBuilder
     private var drawerContent: some View {
-        if state.showSettings {
+        switch drawerPage {
+        case .settings:
             SettingsView()
-        } else if state.showUsageDetail {
+        case .usage:
             UsageDetailView()
-        } else if !state.sessions.isEmpty {
+        case .sessions where !state.sessions.isEmpty:
             let visibleSessions = Self.visibleSessions(state.sessions, selected: state.activeSession)
-            VStack(spacing: 4.5) {
+            VStack(spacing: 1) {
                 ForEach(visibleSessions) { session in
                     let approvalIndex = state.pendingApprovals.firstIndex { $0.sessionId == session.id }
                     SessionAccordionRowView(
@@ -396,23 +389,21 @@ struct NotchRootView: View {
                         isExpanded: session.id == state.selectedSessionId,
                         hasPendingApproval: approvalIndex != nil
                     ) {
-                        if state.soundEnabled { SoundService.shared.playClick() }
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            if state.selectedSessionId == session.id {
-                                state.selectedSessionId = ""
-                            } else {
-                                if let approvalIndex, state.activeApproval?.sessionId != session.id {
-                                    state.selectNextApproval(delta: approvalIndex - state.selectedApprovalIndex)
-                                }
-                                state.selectedSessionId = session.id
-                                state.expandAllTasks = false
+                        if state.soundEnabled { SoundService.shared.play(.click) }
+                        if state.selectedSessionId == session.id {
+                            state.selectedSessionId = ""
+                        } else {
+                            if let approvalIndex, state.activeApproval?.sessionId != session.id {
+                                state.selectNextApproval(delta: approvalIndex - state.selectedApprovalIndex)
                             }
+                            state.selectedSessionId = session.id
+                            state.expandAllTasks = false
                         }
                     }
                 }
             }
-        } else if state.activeApproval == nil {
-            emptyStateView
+        case .sessions:
+            if state.activeApproval == nil { emptyStateView }
         }
     }
 
@@ -428,13 +419,13 @@ struct NotchRootView: View {
 
     private var emptyStateView: some View {
         VStack(spacing: 7) {
-            PixelMascotView(state: .idle, size: 30)
-            Text("暂无活跃 Agent 会话")
+            CompanionButton(size: 32)
+            Text("暂无活跃会话")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundColor(.white.opacity(0.85))
-            Text("可在设置中选择监听源")
+            Text("在设置中选择要监听的应用")
                 .font(.system(size: 11))
-                .foregroundColor(.white.opacity(0.45))
+                .foregroundColor(.white.opacity(0.62))
         }
         .padding(.vertical, 16)
     }

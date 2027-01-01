@@ -66,8 +66,8 @@ struct QuotaProviderSwitcher: View {
         let summary = snap.compactSummary(remaining: state.showQuotaRemaining)
 
         return Button {
-            if state.soundEnabled { SoundService.shared.playClick() }
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            if state.soundEnabled { SoundService.shared.play(.click) }
+            withAnimation(.smooth(duration: 0.20)) {
                 state.selectedQuotaProvider = provider
                 state.showSettings = false
                 state.showUsageDetail = true
@@ -83,26 +83,19 @@ struct QuotaProviderSwitcher: View {
                 }
 
                 Text(summary)
+                    .monospacedDigit()
                     .font(.system(size: 10.2, weight: .bold, design: .rounded))
-                    .foregroundColor(.white.opacity(snap.hasReadout ? 0.86 : 0.48))
+                    .foregroundColor(.white.opacity(snap.hasReadout ? 0.86 : 0.58))
                     .lineLimit(1)
             }
             .padding(.horizontal, 7.5)
             .padding(.vertical, 5.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .fill(selected ? Color.white.opacity(0.11) : Color.black.opacity(0.24))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                            .stroke(
-                                selected
-                                    ? Color(hex: provider.badgeColorHex).opacity(0.55)
-                                    : Color.white.opacity(0.06),
-                                lineWidth: selected ? 1.0 : 0.75
-                            )
-                    )
+                selected ? Color(hex: 0x292D36) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(provider.rawValue) 额度，\(summary)")
@@ -131,7 +124,7 @@ struct UsageDetailView: View {
                 if let badge = activeQuota.planBadge, !badge.isEmpty {
                     Text(badge)
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundColor(Color(hex: activeQuota.provider.badgeColorHex).opacity(0.98))
+                        .foregroundStyle(Color(hex: 0xF5F7FA))
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 1.5)
                         .background(
@@ -156,7 +149,7 @@ struct UsageDetailView: View {
                 }
 
                 Button {
-                    if state.soundEnabled { SoundService.shared.playClick() }
+                    if state.soundEnabled { SoundService.shared.play(.click) }
                     state.onRequestQuotaRefresh?()
                 } label: {
                     Image(systemName: state.isRefreshingQuota ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise")
@@ -171,7 +164,7 @@ struct UsageDetailView: View {
                 .help(canRefresh ? "同步已启用的额度来源" : "此来源未启用同步或仅接收外部推送")
             }
 
-            Divider().background(Color.white.opacity(0.09))
+            Divider()
 
             if activeQuota.groups.isEmpty {
                 HStack(spacing: 8) {
@@ -216,16 +209,8 @@ struct UsageDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(11)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.white.opacity(0.045))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.white.opacity(0.09), lineWidth: 1)
-                )
-        )
         .padding(.horizontal, 12)
+        .padding(.bottom, 2)
     }
 
     private func bucketTile(_ bucket: QuotaBucketDetail) -> some View {
@@ -259,6 +244,7 @@ struct UsageDetailView: View {
                     .lineLimit(1)
 
                 Text(primaryReadout)
+                    .monospacedDigit()
                     .font(.system(size: 12.5, weight: .bold, design: .rounded))
                     .foregroundColor(color)
                     .lineLimit(1)
@@ -293,14 +279,7 @@ struct UsageDetailView: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.black.opacity(0.28))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.white.opacity(0.06), lineWidth: 0.8)
-                )
-        )
+        .background(Color(hex: 0x1C1F26), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func ringColor(remainingPercent: Int) -> Color {

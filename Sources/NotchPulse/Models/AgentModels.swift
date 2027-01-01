@@ -143,11 +143,13 @@ struct AgentSession: Identifiable, Codable, Hashable {
     }
 
     /// Honest recency relative to the session's last activity (updatedAt), not thread birth (startedAt).
-    var recencyText: String {
+    var recencyText: String { recencyText(for: state) }
+
+    func recencyText(for activity: SessionActivityState) -> String {
         // iTerm reports current processing status, not the time its input became idle.
-        if source == .iTerm2 && state == .idle { return "空闲" }
+        if source == .iTerm2 && activity == .idle { return "空闲" }
         let seconds = max(0, Int(Date().timeIntervalSince(updatedAt)))
-        if state == .running && seconds < 120 {
+        if activity == .running && seconds < 120 {
             return "运行中"
         }
         if seconds < 60 { return "刚刚" }

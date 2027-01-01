@@ -47,9 +47,10 @@ Running multiple AI coding sessions across **Antigravity**, **Claude Code**, **C
 ## Highlights
 
 - **Hardware-Aware Notch Geometry**: Automatically docks flush to the MacBook Pro / Air physical notch (avoiding camera occlusion) and centers cleanly at the top edge on external displays.
-- **Expressive Pixel Companion**: Distinct animated states for `running` (cyan bounce), `waitingApproval` (amber wave), `completed` (25s celebration at the notch, 5m in the session row), `error` (coral alert), and `idle`.
+- **Pixel companions** can be changed in Settings → 像素伙伴. Pick 饭团课长 (default), 气鼓河豚, 八爪码农 or 暴走萝卜 and preview five states. The choice persists independently of sound settings. Reduce Motion keeps the key pose.
 - **Clutter-Free Accordion Rows**: Single-line compact rows showing authentic macOS app icons (via `NSWorkspace`), smart recency (`运行中` / `刚刚` / `3m前`), and automatic hiding of already-completed checklists.
-- **Built-In Sound Themes**: Four sound themes using synthesized arcade cues and macOS sounds for task completion and human-in-the-loop prompts, with one-click mute.
+- **Sound and motion** can be previewed together in Settings → General → 效果预览. The new 琉璃 theme is the default when no choice is saved. 街机, 灵动, 竹韵 and 微触 remain available. Turn on 仅重要提醒 to restrict automatic sounds to completions and requests for input. Mute keeps the visual preview available.
+- **Three surprises** are hidden in the Settings preview and the empty list. Click the character three times for a heart, a star and its own special move. 琉璃 and 街机 pair each character with a distinct short sound.
 - **One-Click Jump & Pin**: Focus the client app or a matching iTerm2 tab and pin the HUD. Use the menu bar or ⌥Space to toggle it.
 
 ## Sessions and usage

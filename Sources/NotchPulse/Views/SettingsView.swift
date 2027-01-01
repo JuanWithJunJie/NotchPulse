@@ -3,6 +3,7 @@ import AppKit
 
 private enum SettingsTab: String, CaseIterable {
     case general = "通用"
+    case companion = "像素伙伴"
     case sources = "监听源"
     case hooks = "Hooks & 测试"
 }
@@ -10,25 +11,16 @@ private enum SettingsTab: String, CaseIterable {
 struct SettingsView: View {
     @EnvironmentObject var state: AppState
     @State private var selectedTab: SettingsTab = .general
+    @State private var preview: PixelReaction?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             headerBar
-            Divider().background(Color.white.opacity(0.1))
+            Divider()
             activeTabContent
         }
-        .padding(12)
-        .background(cardBackground)
-        .padding(.horizontal, 14)
-    }
-
-    private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 11, style: .continuous)
-            .fill(Color.white.opacity(0.045))
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(Color.white.opacity(0.09), lineWidth: 1)
-            )
+        .padding(.horizontal, 18)
+        .padding(.bottom, 6)
     }
 
     private var headerBar: some View {
@@ -60,8 +52,8 @@ struct SettingsView: View {
             }
         } label: {
             Text(tab.rawValue)
-                .font(.system(size: 11, weight: active ? .semibold : .regular))
-                .foregroundColor(active ? .white : .white.opacity(0.55))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(active ? .white : .white.opacity(0.70))
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
                 .background(
@@ -70,6 +62,7 @@ struct SettingsView: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -77,6 +70,8 @@ struct SettingsView: View {
         switch selectedTab {
         case .general:
             generalTab
+        case .companion:
+            CompanionSettingsView()
         case .sources:
             sourcesTab
         case .hooks:
@@ -87,7 +82,7 @@ struct SettingsView: View {
     private var generalTab: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Toggle("提示音（任务完成 / 待审批）", isOn: $state.soundEnabled)
+                Toggle("提示音", isOn: $state.soundEnabled)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .font(.system(size: 11.5))
@@ -112,14 +107,14 @@ struct SettingsView: View {
 
                 Text("(\(LaunchAtLoginService.shared.statusDescription))")
                     .font(.system(size: 10.5))
-                    .foregroundColor(.white.opacity(0.42))
+                    .foregroundColor(.white.opacity(0.6))
 
                 Spacer()
 
                 HStack(spacing: 4) {
                     Text("全局呼出")
                         .font(.system(size: 10.5))
-                        .foregroundColor(.white.opacity(0.45))
+                        .foregroundColor(.white.opacity(0.6))
                     Text(HotKeyService.shared.isRegistered ? "⌥Space" : "⌥Space 不可用")
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                         .foregroundColor(.white.opacity(0.82))
@@ -134,16 +129,14 @@ struct SettingsView: View {
                 Text("音效风格")
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.68))
-                    .frame(width: 66, alignment: .leading)
+                    .frame(width: 78, alignment: .leading)
 
                 HStack(spacing: 4) {
                     ForEach(SoundTheme.allCases, id: \.self) { theme in
                         let selected = state.soundTheme == theme
                         Button {
                             state.soundTheme = theme
-                            if state.soundEnabled {
-                                SoundService.shared.playStepDone()
-                            }
+                            showPreview(.click)
                         } label: {
                             Text(theme.rawValue)
                                 .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
@@ -161,10 +154,28 @@ struct SettingsView: View {
 
                 Spacer()
 
-                HStack(spacing: 4) {
-                    previewChip("完成") { SoundService.shared.playTaskCompleted() }
-                    previewChip("待处理") { SoundService.shared.playApprovalRequested() }
-                    previewChip("微触") { SoundService.shared.playClick() }
+                Toggle("仅重要提醒", isOn: $state.alertsOnly)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.system(size: 11))
+                    .fixedSize()
+                    .help("只在任务完成或需要处理时发声。手动试听仍可用。")
+            }
+
+            HStack(spacing: 8) {
+                Text("效果预览")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .frame(width: 78, alignment: .leading)
+                CompanionButton(size: 32, preview: preview)
+                previewChip("轻触") { showPreview(.click) }
+                previewChip("待处理") { showPreview(.approval) }
+                previewChip("完成") { showPreview(.taskCompleted) }
+                Spacer(minLength: 0)
+                if !state.soundEnabled {
+                    Text("已静音，仅预览动作")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.68))
                 }
             }
 
@@ -172,13 +183,13 @@ struct SettingsView: View {
                 Text("提示音音量")
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.68))
-                    .frame(width: 66, alignment: .leading)
+                    .frame(width: 78, alignment: .leading)
                 Slider(value: $state.soundVolume, in: 0.15...1.0, step: 0.05)
                     .controlSize(.mini)
                 Text("\(Int(state.soundVolume * 100))%")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundColor(.white.opacity(0.62))
-                    .frame(width: 34, alignment: .trailing)
+                    .frame(width: 42, alignment: .trailing)
             }
 
             // Hover sensitivity sliders
@@ -209,29 +220,17 @@ struct SettingsView: View {
                         .frame(width: 42, alignment: .trailing)
                 }
             }
-            Divider().background(Color.white.opacity(0.08))
+            Divider()
 
-            Toggle("显示超过 24 小时未活跃的会话", isOn: $state.showInactiveSessions)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 11.5))
-                .foregroundColor(.white.opacity(0.86))
+            sessionToggle("显示超过 24 小时未活跃的会话", isOn: $state.showInactiveSessions)
                 .help("仅显示仍被监听的会话。隐藏会话不会删除历史记录或影响额度统计。")
 
-            Toggle("按最近更新排序", isOn: $state.sortSessionsByRecency)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 11.5))
-                .foregroundColor(.white.opacity(0.86))
+            sessionToggle("按最近更新排序", isOn: $state.sortSessionsByRecency)
             Text("仅改变会话列表顺序。关闭时优先显示待处理会话。")
                 .font(.system(size: 10.5))
                 .foregroundColor(.white.opacity(0.65))
 
-            Toggle("将回复末尾的问句也标为待处理", isOn: $state.inferReplyQuestions)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 11.5))
-                .foregroundColor(.white.opacity(0.86))
+            sessionToggle("将回复末尾的问句也标为待处理", isOn: $state.inferReplyQuestions)
                 .help("仅从本地日志推断。关闭后仍会显示明确的问询和审批。")
 
             HStack(spacing: 8) {
@@ -250,6 +249,17 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private func sessionToggle(_ label: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            Text(label)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.white.opacity(0.86))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch)
+        .controlSize(.small)
     }
 
     private var sourcesTab: some View {
@@ -286,7 +296,7 @@ struct SettingsView: View {
                     .foregroundColor(.white.opacity(0.86))
             }
 
-            Divider().background(Color.white.opacity(0.08))
+            Divider()
 
             HStack(spacing: 8) {
                 Text("联网同步订阅额度和余额")
@@ -294,7 +304,7 @@ struct SettingsView: View {
                     .foregroundColor(.white.opacity(0.92))
                 Spacer()
                 actionButton(state.isRefreshingQuota ? "同步中…" : "立即同步", icon: "arrow.clockwise") {
-                    if state.soundEnabled { SoundService.shared.playClick() }
+                    if state.soundEnabled { SoundService.shared.play(.click) }
                     state.onRequestQuotaRefresh?()
                 }
                 .disabled(state.isRefreshingQuota || !AppState.quotaProviders.contains { state.quotaAccess(for: $0).canRefresh })
@@ -350,6 +360,11 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    private func showPreview(_ cue: PixelCue) {
+        preview = PixelReaction(cue)
+        if state.soundEnabled { SoundService.shared.play(cue, preview: true) }
     }
 
     private func previewChip(_ title: String, action: @escaping () -> Void) -> some View {

@@ -2,7 +2,9 @@ import Foundation
 import SwiftUI
 
 private enum PrefKey {
+    static let companion = "np.companion"
     static let soundEnabled = "np.soundEnabled"
+    static let alertsOnly = "np.alertsOnly"
     static let soundVolume = "np.soundVolume"
     static let soundTheme = "np.soundTheme"
     static let showQuotaRemaining = "np.showQuotaRemaining"
@@ -39,12 +41,27 @@ final class AppState: ObservableObject {
     @Published var isRefreshingQuota: Bool = false
     @Published var expandAllTasks: Bool = false
 
-    // Auto-expand 10s countdown progress (1.0 -> 0.0 when active, nil when idle/hovered)
-    @Published var autoCollapseProgress: Double? = nil
+    // Only publish the start and cancellation. The hairline owns intermediate frames.
+    @Published var autoCollapseInterval: DateInterval?
 
     // Persisted Preferences
+    @Published var companion: Companion {
+        didSet {
+            defaults.set(companion.rawValue, forKey: PrefKey.companion)
+            SoundService.shared.companion = companion
+        }
+    }
     @Published var soundEnabled: Bool {
-        didSet { defaults.set(soundEnabled, forKey: PrefKey.soundEnabled) }
+        didSet {
+            defaults.set(soundEnabled, forKey: PrefKey.soundEnabled)
+            SoundService.shared.enabled = soundEnabled
+        }
+    }
+    @Published var alertsOnly: Bool {
+        didSet {
+            defaults.set(alertsOnly, forKey: PrefKey.alertsOnly)
+            SoundService.shared.alertsOnly = alertsOnly
+        }
     }
     @Published var soundVolume: Double {
         didSet {
@@ -184,6 +201,44 @@ final class AppState: ObservableObject {
     @Published var lastToastMessage: String?
     @Published var activePeekEvent: PeekEvent?
     @Published var recentlyCompletedUntil: Date? = nil
+    @Published private(set) var lastReaction: PixelReaction?
+    @Published private var recentFailure: PixelReaction?
+
+    var islandActivity: SessionActivityState {
+        if waitingHumanCount > 0 { return .waitingApproval }
+        if sessions.contains(where: { $0.state == .running }) { return .running }
+        if let id = recentFailure?.sessionID, sessions.contains(where: { $0.id == id && $0.state == .error }) {
+            return .error
+        }
+        return hasRecentlyCompleted ? .completed : .idle
+    }
+
+    // A new failure gets a short reaction without opening the drawer or changing selection.
+    // A stale scan, a repeated error or a simultaneous approval must not trigger it.
+    private func showFailure(_ session: AgentSession) {
+        guard waitingHumanCount == 0, session.updatedAt >= visibilityCutoff(at: Date()) else { return }
+        let failure = PixelReaction(.failure, sessionID: session.id)
+        recentFailure = failure
+        lastReaction = failure
+        if soundEnabled { SoundService.shared.play(.failure) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            if self?.recentFailure == failure { self?.recentFailure = nil }
+        }
+    }
+
+    private func signal(_ cue: PixelCue, sessionID: String) {
+        // A simultaneous completion must not cut a visible request's wave short.
+        if cue == .taskCompleted, waitingHumanCount > 0, reaction(for: .waitingApproval) != nil { return }
+        lastReaction = PixelReaction(cue, sessionID: sessionID)
+        if soundEnabled { SoundService.shared.play(cue) }
+    }
+
+    func reaction(for activity: SessionActivityState, sessionID: String? = nil) -> PixelReaction? {
+        guard let reaction = lastReaction, reaction.cue.activity == activity,
+              sessionID == nil || reaction.sessionID == sessionID,
+              reaction.phase(at: .now, reduced: false) != .rest else { return nil }
+        return reaction
+    }
     var lastTransitionLog: String = "none"
 
     // Callback hooked by NotchWindowController to trigger 10s auto-expand & refold
@@ -224,8 +279,9 @@ final class AppState: ObservableObject {
         self.defaults = defaults
         defaults.register(defaults: [
             PrefKey.soundEnabled: true,
+            PrefKey.alertsOnly: false,
             PrefKey.soundVolume: 0.82,
-            PrefKey.soundTheme: SoundTheme.retroArcade.rawValue,
+            PrefKey.soundTheme: SoundTheme.crystal.rawValue,
             PrefKey.showQuotaRemaining: true,
             PrefKey.monitorAntigravity: true,
             PrefKey.monitorAgyQuota: true,
@@ -239,14 +295,19 @@ final class AppState: ObservableObject {
             PrefKey.serverPort: 17890
         ])
 
+        let savedCompanion = defaults.string(forKey: PrefKey.companion).flatMap(Companion.init(rawValue:))
+        let initialCompanion = savedCompanion ?? .onigiri
+        self.companion = initialCompanion
+        SoundService.shared.companion = initialCompanion
         self.soundEnabled = defaults.bool(forKey: PrefKey.soundEnabled)
+        self.alertsOnly = defaults.bool(forKey: PrefKey.alertsOnly)
         let savedVol = defaults.double(forKey: PrefKey.soundVolume)
         let initialVol = min(1, max(0, savedVol))
         self.soundVolume = initialVol
         SoundService.shared.volume = Float(initialVol)
 
-        let savedThemeRaw = defaults.string(forKey: PrefKey.soundTheme) ?? SoundTheme.retroArcade.rawValue
-        let initialTheme = SoundTheme(rawValue: savedThemeRaw) ?? .retroArcade
+        let savedThemeRaw = defaults.string(forKey: PrefKey.soundTheme) ?? SoundTheme.crystal.rawValue
+        let initialTheme = SoundTheme(rawValue: savedThemeRaw) ?? .crystal
         self.soundTheme = initialTheme
         SoundService.shared.theme = initialTheme
         self.showQuotaRemaining = defaults.bool(forKey: PrefKey.showQuotaRemaining)
@@ -271,6 +332,8 @@ final class AppState: ObservableObject {
         let savedPort = defaults.integer(forKey: PrefKey.serverPort)
         self.serverPort = (1025...65535).contains(savedPort) ? UInt16(savedPort) : 17890
         self.launchAtLogin = LaunchAtLoginService.shared.isEnabled
+        SoundService.shared.enabled = soundEnabled
+        SoundService.shared.alertsOnly = alertsOnly
     }
 
     var activeSession: AgentSession? {
@@ -374,6 +437,7 @@ final class AppState: ObservableObject {
         let previous = lastScan[sourceKey]?.filter { now.timeIntervalSince($0.value.observedAt) < 120 }
         var current = previous ?? [:]
         var target: AgentSession?
+        var failure: AgentSession?
         var stepDone = false
         for session in updated {
             let signal = Signal(state: session.state, token: session.eventToken, done: session.doneCount, observedAt: now)
@@ -390,6 +454,9 @@ final class AppState: ObservableObject {
             case .completed where prior == nil || prior?.state == .running ||
                     prior?.state == .waitingApproval || (newToken && prior?.token != nil):
                 break
+            case .error where prior?.state == .running || prior?.state == .waitingApproval:
+                if session.updatedAt > (failure?.updatedAt ?? .distantPast) { failure = session }
+                continue
             case .running:
                 if let prior, signal.done > prior.done { stepDone = true }
                 continue
@@ -405,8 +472,10 @@ final class AppState: ObservableObject {
         lastScan[sourceKey] = current
         if let target {
             notifySessionEvent(session: target, kind: target.state)
+        } else if let failure {
+            showFailure(failure)
         } else if stepDone && soundEnabled {
-            SoundService.shared.playStepDone()
+            SoundService.shared.play(.stepDone)
         }
     }
 
@@ -419,7 +488,7 @@ final class AppState: ObservableObject {
         lastTransitionLog = "\(kind.rawValue)@\(session.title.prefix(20))[\(session.eventToken ?? "-")]"
 
         if kind == .waitingApproval {
-            if soundEnabled { SoundService.shared.playApprovalRequested() }
+            signal(.approval, sessionID: session.id)
             let hint = session.pendingHumanPrompt ?? "需要你的确认或回复"
             triggerAutoExpand(
                 icon: "exclamationmark.bubble.fill",
@@ -428,7 +497,7 @@ final class AppState: ObservableObject {
                 duration: duration
             )
         } else if kind == .completed {
-            // Keep the green celebratory pixel animation visible in the notch ears briefly (25s)
+            // The short celebration settles to a green resting pose for the rest of the 25s.
             recentlyCompletedUntil = Date().addingTimeInterval(25.0)
             DispatchQueue.main.asyncAfter(deadline: .now() + 25.5) { [weak self] in
                 guard let self else { return }
@@ -436,7 +505,7 @@ final class AppState: ObservableObject {
                     self.recentlyCompletedUntil = nil
                 }
             }
-            if soundEnabled { SoundService.shared.playTaskCompleted() }
+            signal(.taskCompleted, sessionID: session.id)
             if Self.quotaProviders.contains(session.source) {
                 onRequestQuotaDebouncedRefresh?()
             }
@@ -531,6 +600,8 @@ final class AppState: ObservableObject {
             notifySessionEvent(session: session, kind: .waitingApproval)
         } else if session.state == .completed && (previous?.state == .running || previous?.state == .waitingApproval) {
             notifySessionEvent(session: session, kind: .completed)
+        } else if session.state == .error && (previous?.state == .running || previous?.state == .waitingApproval) {
+            showFailure(session)
         }
     }
 
@@ -714,7 +785,7 @@ final class AppState: ObservableObject {
         }
         approvalResolvers[approval.id] = onResolve
         updateApprovalSession(approval.sessionId)
-        if soundEnabled { SoundService.shared.playApprovalRequested() }
+        signal(.approval, sessionID: approval.sessionId)
         triggerAutoExpand(
             icon: "checkmark.shield.fill",
             message: "待你审批 · \(approval.title)",
@@ -778,9 +849,9 @@ final class AppState: ObservableObject {
         guard !silent else { return }
         if soundEnabled {
             if decision == .allow {
-                SoundService.shared.playAllow()
+                SoundService.shared.play(.allow)
             } else {
-                SoundService.shared.playDeny()
+                SoundService.shared.play(.deny)
             }
         }
         showToast(decision == .allow ? "已允许：\(approval.title)" : "已拒绝：\(approval.title)")

@@ -1,7 +1,35 @@
 import SwiftUI
 
-/// Unified compact in-place accordion row for a single session.
-/// Uses authentic AgentLogoView (Google Antigravity app icon, Claude, Codex, DeepSeek, iTerm2).
+/// Keep distinct instructions visible even when two prompts share an opening sentence.
+struct SessionRowText {
+    let title: String
+    let prompt: String?
+    let action: String?
+    let recency: String
+
+    init(session: AgentSession, expanded: Bool, showsActionCard: Bool) {
+        // The approval queue can arrive before the next monitor snapshot.
+        recency = session.recencyText(for: showsActionCard ? .waitingApproval : session.state)
+        let trim = CharacterSet.whitespacesAndNewlines
+        let original = session.title.trimmingCharacters(in: trim)
+        var preview = session.promptPreview.trimmingCharacters(in: trim)
+        if preview.hasPrefix("你:") || preview.hasPrefix("你：") {
+            preview = String(preview.dropFirst(2)).trimmingCharacters(in: trim)
+        }
+
+        // Some monitors truncate at a character limit without adding an ellipsis.
+        let suffix = original.hasSuffix("...") ? 3 : (original.hasSuffix("…") ? 1 : 0)
+        let stem = String(original.dropLast(suffix)).trimmingCharacters(in: trim)
+        let isTitle = !stem.isEmpty && preview.hasPrefix(stem)
+        title = expanded && isTitle ? preview : original
+        prompt = isTitle || preview.isEmpty ? nil : session.promptPreview
+
+        let current = session.currentAction.trimmingCharacters(in: trim)
+        action = showsActionCard || current.isEmpty || current == title || current == preview
+            ? nil : current
+    }
+}
+
 struct SessionAccordionRowView: View {
     @EnvironmentObject var state: AppState
     let session: AgentSession
@@ -9,369 +37,228 @@ struct SessionAccordionRowView: View {
     let hasPendingApproval: Bool
     var onToggle: () -> Void
 
-    @State private var isHovering: Bool = false
+    @State private var isHovering = false
+    @State private var tap: PixelReaction?
 
     private var needsHumanAction: Bool {
         hasPendingApproval || session.state == .waitingApproval
     }
 
-    private var showsActionCard: Bool {
-        hasPendingApproval || (session.state == .waitingApproval && session.pendingHumanPrompt != nil)
+    private var question: String? {
+        guard !hasPendingApproval, session.state == .waitingApproval else { return nil }
+        return session.pendingHumanPrompt
     }
 
-    /// Prompt text stripped of the leading "你: " label for deduplication comparison.
-    private var cleanPrompt: String {
-        var text = session.promptPreview.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["你: ", "你:", "你： ", "你："] {
-            if text.hasPrefix(prefix) {
-                text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                break
-            }
+    private var showsActionCard: Bool { hasPendingApproval || question != nil }
+    private var showJump: Bool {
+        (isHovering || isExpanded || needsHumanAction) && !(isExpanded && showsActionCard)
+    }
+
+    private var rowFill: Color {
+        if needsHumanAction && state.activeApproval?.sessionId != session.id {
+            return Color(hex: 0x2C220F).opacity(isExpanded || isHovering ? 1 : 0.65)
         }
-        return text
-    }
-
-    /// True when the card title is simply a truncated copy of promptPreview (e.g., Antigravity).
-    private var promptMatchesTitle: Bool {
-        guard !cleanPrompt.isEmpty else { return false }
-        let normTitle = session.title
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "...", with: "")
-            .replacingOccurrences(of: "…", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normTitle.isEmpty else { return false }
-        let sampleLen = min(normTitle.count, 14)
-        let prefix = String(normTitle.prefix(sampleLen))
-        return cleanPrompt.hasPrefix(prefix) || normTitle.hasPrefix(String(cleanPrompt.prefix(sampleLen)))
-    }
-
-    /// Only render a separate prompt line when it conveys context not already in the title.
-    private var hasDistinctPrompt: Bool {
-        !cleanPrompt.isEmpty && !promptMatchesTitle
-    }
-
-    /// When expanded and title came from promptPreview, let the full prompt breathe cleanly in the title slot.
-    private var displayedTitle: String {
-        if isExpanded && promptMatchesTitle && !cleanPrompt.isEmpty {
-            return cleanPrompt
-        }
-        return session.title
-    }
-
-    /// Hide completed checklists completely once all steps are done (unfinishedCount == 0).
-    private var shouldShowTasks: Bool {
-        session.unfinishedCount > 0
-    }
-
-    /// Suppress muted status text whenever the amber action/approval card already surfaces the prompt.
-    private var shouldShowActionLine: Bool {
-        !showsActionCard && !session.currentAction.isEmpty
-    }
-
-    private var isCalmCompleted: Bool {
-        session.state == .completed && !session.isFreshlyCompleted
+        if isExpanded { return Color(hex: 0x1C1F26) }
+        return isHovering ? Color(hex: 0x15171C) : .clear
     }
 
     var body: some View {
-        // The monitors skip publishing identical snapshots. Refresh relative
-        // times and the five-minute celebration even while a pinned row is idle.
+        // Update timestamps and the calm pose even on an idle pinned panel.
         TimelineView(.periodic(from: .now, by: 15)) { _ in
-            card
+            let text = SessionRowText(session: session, expanded: isExpanded, showsActionCard: showsActionCard)
+            VStack(alignment: .leading, spacing: 0) {
+                header(text)
+                if isExpanded {
+                    details(text)
+                        .transition(.opacity)
+                }
+            }
+            .clipped()
+            .background(rowFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) { isHovering = hovering }
+            }
+            .padding(.horizontal, 12)
         }
     }
 
-    private var card: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            headerRow
+    // Reserve the same trailing columns in every row, even when the shortcut is hidden.
+    private static let metadataWidth: CGFloat = 148
+    private static let jumpWidth: CGFloat = 26
 
-            if isExpanded {
-                expandedBody
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+    private func header(_ text: SessionRowText) -> some View {
+        Button {
+            if session.state == .running && !needsHumanAction {
+                tap = PixelReaction(.click)
             }
+            onToggle()
+        } label: {
+            HStack(spacing: 0) {
+                let calm = !needsHumanAction && session.state == .completed && !session.isFreshlyCompleted
+                let activity = needsHumanAction ? SessionActivityState.waitingApproval : session.state
+                PixelMascotView(
+                    state: activity, size: 20, calm: calm, animated: isExpanded || isHovering,
+                    reaction: activity == .running ? tap : state.reaction(for: activity, sessionID: session.id)
+                )
+                .opacity(calm && !isExpanded && !isHovering ? 0.74 : 1)
+                .accessibilityHidden(true)
+                .padding(.trailing, 8)
+
+                Text(text.title)
+                    .font(.system(size: 12.5, weight: isExpanded || needsHumanAction ? .semibold : .medium))
+                    .foregroundStyle(.white.opacity(isExpanded || needsHumanAction || isHovering ? 0.97 : 0.85))
+                    .lineLimit(isExpanded ? 2 : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+                    .help(text.title)
+
+                Spacer(minLength: 6)
+                indicators
+                metadata(text.recency)
+                    .padding(.leading, Self.jumpWidth)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
         }
-        .background(cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(cardBorderColor, lineWidth: isExpanded || needsHumanAction ? 1.0 : 0.75)
-        )
-        .padding(.horizontal, 12)
-        .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.14)) {
-                isHovering = hovering
+        .buttonStyle(.plain)
+        .accessibilityValue(isExpanded ? "已展开" : "已收起")
+        .accessibilityHint(isExpanded ? "收起会话" : "展开会话")
+        .overlay(alignment: .trailing) {
+            // A sibling button owns the shortcut. A jump must never toggle the accordion.
+            if showJump {
+                Button(action: jump) {
+                    Image(systemName: "arrow.up.forward.app")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(hex: needsHumanAction ? 0xF5C766 : 0x9ED0FF))
+                        .frame(width: Self.jumpWidth, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("跳转到 \(session.jumpTargetApp)")
+                .help("一键跳转到 \(session.jumpTargetApp)")
+                .padding(.trailing, Self.metadataWidth + 10)
+                .transition(.opacity)
             }
         }
     }
 
-    private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(
-                needsHumanAction && !isExpanded
-                    ? Color(red: 0.22, green: 0.16, blue: 0.06).opacity(isHovering ? 0.50 : 0.34)
-                    : (isExpanded
-                        ? Color.white.opacity(0.055)
-                        : Color.white.opacity(isHovering ? 0.068 : 0.026))
-            )
-    }
-
-    private var cardBorderColor: Color {
-        if needsHumanAction {
-            return Color(red: 0.96, green: 0.74, blue: 0.28).opacity(isExpanded ? 0.52 : 0.40)
-        }
-        if isExpanded {
-            return Color.white.opacity(0.13)
-        }
-        return Color.white.opacity(isHovering ? 0.11 : 0.055)
-    }
-
-    // MARK: - Single-Line Header Row
-
-    private var headerRow: some View {
-        HStack(alignment: isExpanded ? .top : .center, spacing: 8) {
-            // Left side: unified pixel-art companion (serene/calm on stale completed rows).
-            PixelMascotView(
-                state: session.state,
-                size: isExpanded ? 24 : 20,
-                calm: isCalmCompleted
-            )
-            .padding(.top, isExpanded ? 1 : 0)
-
-            Text(displayedTitle)
-                .font(.system(size: isExpanded ? 12.4 : 11.8, weight: isExpanded || needsHumanAction ? .semibold : .medium))
-                .foregroundColor(.white.opacity(isExpanded || needsHumanAction ? 0.96 : (isHovering ? 0.94 : 0.78)))
-                .lineLimit(isExpanded ? 2 : 1)
-                .truncationMode(.tail)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 6) {
-                if needsHumanAction {
-                    Text("待处理")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundColor(Color(red: 0.98, green: 0.80, blue: 0.38))
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color(red: 0.95, green: 0.72, blue: 0.25).opacity(0.22))
-                        )
-                } else if session.state == .error {
-                    Text("错误")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundColor(Color(red: 0.98, green: 0.50, blue: 0.52))
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color(red: 0.96, green: 0.38, blue: 0.40).opacity(0.22))
-                        )
-                }
-
-                // Only display progress ratio on collapsed rows when unfinished work remains.
-                if shouldShowTasks && !isExpanded {
-                    Text("\(session.doneCount)/\(session.tasks.count)")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(.white.opacity(0.66))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.white.opacity(0.07))
-                        )
-                }
-
-                sourceBadgeWithLogo(source: session.source)
-
-                if let secondary = session.secondaryBadge, !secondary.isEmpty {
-                    badgePill(
-                        text: secondary,
-                        color: Color.white.opacity(0.18),
-                        foreground: Color.white.opacity(0.74)
-                    )
-                }
-
-                Text(session.recencyText)
-                    .font(.system(size: 9.8, design: .monospaced))
-                    .foregroundColor(
-                        session.state == .running
-                            ? Color(red: 0.48, green: 0.78, blue: 1.0).opacity(0.88)
-                            : .white.opacity(0.44)
-                    )
-                    .frame(minWidth: 26, alignment: .trailing)
-
-                // Hide header jump button when expanded card already shows prominent action/approval CTA.
-                if (isHovering || isExpanded || needsHumanAction) && !(isExpanded && showsActionCard) {
-                    Button {
-                        if state.soundEnabled { SoundService.shared.playClick() }
-                        state.jumpToSession(session)
-                    } label: {
-                        Image(systemName: "arrow.up.forward.app")
-                            .font(.system(size: 10))
-                            .foregroundColor(isHovering || needsHumanAction ? Color(red: 0.56, green: 0.78, blue: 1.0) : .white.opacity(0.55))
-                            .frame(width: 20, height: 18)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                    .fill(Color.white.opacity(0.08))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("跳转到 \(session.jumpTargetApp)")
-                    .help("一键跳转到 \(session.jumpTargetApp)")
-                }
-
-                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.35))
-                    .frame(width: 10)
+    private var indicators: some View {
+        HStack(spacing: 8) {
+            if let secondary = session.secondaryBadge, !secondary.isEmpty {
+                Text(secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 60, alignment: .trailing)
+                    .help(secondary)
             }
-            .padding(.top, isExpanded ? 1 : 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, isExpanded ? 7.5 : 6)
-        .contentShape(Rectangle())
-        .onTapGesture { onToggle() }
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(named: isExpanded ? "收起会话" : "展开会话") { onToggle() }
-    }
-
-    // MARK: - In-Place Expanded Detail Body
-
-    private var expandedBody: some View {
-        let hasTextSection = hasDistinctPrompt || shouldShowActionLine
-        let hasAnyBodyContent = hasTextSection || showsActionCard || shouldShowTasks
-
-        return VStack(alignment: .leading, spacing: 6) {
-            Divider()
-                .background(Color.white.opacity(0.06))
-                .padding(.horizontal, 10)
-
-            if hasTextSection {
-                VStack(alignment: .leading, spacing: 3) {
-                    if hasDistinctPrompt {
-                        Text(session.promptPreview)
-                            .font(.system(size: 11.2, weight: .regular))
-                            .foregroundColor(.white.opacity(0.80))
-                            .lineLimit(2)
-                            .truncationMode(.tail)
-                    }
-
-                    if shouldShowActionLine {
-                        Text(session.currentAction)
-                            .font(.system(size: 10.8, weight: .regular))
-                            .foregroundColor(.white.opacity(0.56))
-                            .lineLimit(2)
-                            .truncationMode(.tail)
-                    }
-                }
-                .padding(.horizontal, 10)
+            if session.unfinishedCount > 0 && !isExpanded {
+                Text("\(session.doneCount)/\(session.tasks.count)")
+                    .monospacedDigit()
+                    .fixedSize()
+                    .accessibilityLabel("完成 \(session.doneCount) 项，共 \(session.tasks.count) 项")
             }
-
-            // Waiting for human answer / confirmation banner (e.g., Antigravity ask_question, Codex/Claude input)
-            if !hasPendingApproval, session.state == .waitingApproval, let prompt = session.pendingHumanPrompt {
-                waitingHumanCard(prompt: prompt)
-                    .padding(.horizontal, 8)
-            }
-
-            // Only show checklist when unfinished steps remain (zero clutter on completed sessions!)
-            if shouldShowTasks {
-                TaskListView(session: session)
-                    .padding(.horizontal, 8)
-            }
-
-            // Clean fallback when manually expanding a completed session with no remaining tasks or actions
-            if !hasAnyBodyContent && session.state == .completed {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 10.5))
-                        .foregroundColor(Color(red: 0.28, green: 0.84, blue: 0.54).opacity(0.85))
-                    Text("本轮任务已全部完成 · \(session.recencyText)")
-                        .font(.system(size: 10.8))
-                        .foregroundColor(.white.opacity(0.52))
-                    Spacer()
-                }
-                .padding(.horizontal, 10)
+            if needsHumanAction {
+                Text("待处理").foregroundStyle(Color(hex: 0xF5C766)).fixedSize()
+            } else if session.state == .error {
+                Text("错误").foregroundStyle(Color(hex: 0xFF8387)).fixedSize()
             }
         }
-        .padding(.bottom, 8)
+        .foregroundStyle(Color(hex: 0xB8C0CC))
+        .font(.system(size: 10.5, weight: .medium))
     }
 
-    private func waitingHumanCard(prompt: String) -> some View {
-        HStack(spacing: 9) {
-            Image(systemName: "questionmark.circle.fill")
-                .font(.system(size: 14))
-                .foregroundColor(Color(red: 0.98, green: 0.78, blue: 0.32))
+    private func metadata(_ recency: String) -> some View {
+        HStack(spacing: 0) {
+            AgentLogoView(source: session.source, size: 14)
+                .accessibilityHidden(true)
+                .padding(.trailing, 5)
+            Text(session.source.rawValue)
+                .foregroundStyle(Color(hex: 0xB8C0CC))
+            Spacer(minLength: 3)
+            Text(recency)
+                .monospacedDigit()
+                .foregroundStyle(Color(hex: session.state == .running && !needsHumanAction ? 0x76B9FF : 0xA2ACBB))
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.white.opacity(isExpanded || isHovering ? 0.78 : 0.42))
+                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                .frame(width: 10)
+                .padding(.leading, 10)
+                .accessibilityHidden(true)
+        }
+        .font(.system(size: 10.5, weight: .medium))
+        .lineLimit(1)
+        .frame(width: Self.metadataWidth)
+        .fixedSize()
+    }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("等待你处理")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundColor(Color(red: 0.98, green: 0.80, blue: 0.38))
-                Text(prompt)
-                    .font(.system(size: 11.2, weight: .medium))
-                    .foregroundColor(.white.opacity(0.90))
-                    .lineLimit(2)
+    @ViewBuilder
+    private func details(_ text: SessionRowText) -> some View {
+        let showTasks = session.unfinishedCount > 0
+        let showCompletion = session.state == .completed && !showsActionCard
+            && text.prompt == nil && text.action == nil && !showTasks
+        if text.prompt != nil || text.action != nil || question != nil || showTasks || showCompletion {
+            VStack(alignment: .leading, spacing: 5) {
+                if let prompt = text.prompt {
+                    Text(prompt)
+                        .foregroundStyle(.white.opacity(0.86))
+                        .lineLimit(2)
+                        .help(prompt)
+                }
+                if let action = text.action {
+                    Text(action)
+                        .foregroundStyle(Color(hex: 0xB8C0CC))
+                        .lineLimit(2)
+                        .help(action)
+                }
+                if let question {
+                    waitingPrompt(question)
+                }
+                if showTasks {
+                    TaskListView(session: session)
+                }
+                if showCompletion {
+                    Label("本轮任务已全部完成", systemImage: "checkmark.circle")
+                        .foregroundStyle(Color(hex: 0xB8C0CC))
+                }
             }
+            .font(.system(size: 11.5))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 38)
+            .padding(.trailing, 12)
+            .padding(.bottom, 11)
+        }
+    }
 
-            Spacer(minLength: 6)
-
-            Button {
-                if state.soundEnabled { SoundService.shared.playClick() }
-                state.jumpToSession(session)
-            } label: {
+    private func waitingPrompt(_ prompt: String) -> some View {
+        HStack(spacing: 10) {
+            Text(prompt)
+                .foregroundStyle(Color(hex: 0xFFF2D5))
+                .lineLimit(2)
+                .help(prompt)
+            Spacer(minLength: 0)
+            Button(action: jump) {
                 HStack(spacing: 4) {
                     Text("去处理")
-                        .font(.system(size: 11, weight: .bold))
                     Image(systemName: "arrow.up.forward")
-                        .font(.system(size: 9.5, weight: .bold))
                 }
-                .foregroundColor(Color(red: 0.12, green: 0.09, blue: 0.02))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color(hex: 0x1F1705))
                 .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color(red: 0.96, green: 0.78, blue: 0.40))
-                )
+                .frame(height: 24)
+                .background(Color(hex: 0xF5C766), in: RoundedRectangle(cornerRadius: 7))
             }
             .buttonStyle(.plain)
+            .fixedSize()
+            .help("跳转到 \(session.jumpTargetApp)")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color(red: 0.20, green: 0.15, blue: 0.06).opacity(0.86))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(Color(red: 0.96, green: 0.74, blue: 0.28).opacity(0.45), lineWidth: 0.9)
-                )
-        )
     }
 
-    private func sourceBadgeWithLogo(source: AgentSource) -> some View {
-        let color = Color(hex: source.badgeColorHex)
-        return HStack(spacing: 4) {
-            AgentLogoView(source: source, state: .idle, size: 12)
-            Text(source.rawValue)
-                .font(.system(size: 9.8, weight: .medium))
-                .foregroundColor(color.opacity(0.96))
-        }
-        .padding(.horizontal, 5.5)
-        .padding(.vertical, 1.5)
-        .background(
-            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                .fill(color.opacity(0.20))
-        )
-    }
-
-    private func badgePill(text: String, color: Color, foreground: Color) -> some View {
-        Text(text)
-            .font(.system(size: 9.8, weight: .medium))
-            .foregroundColor(foreground)
-            .padding(.horizontal, 5.5)
-            .padding(.vertical, 1.5)
-            .background(
-                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .fill(color.opacity(0.20))
-            )
+    private func jump() {
+        if state.soundEnabled { SoundService.shared.play(.click) }
+        state.jumpToSession(session)
     }
 }
 

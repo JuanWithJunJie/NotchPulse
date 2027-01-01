@@ -25,6 +25,44 @@ final class AppStateTests: XCTestCase {
         PendingApproval(id: id, sessionId: session, title: id, detail: "Review \(id)")
     }
 
+    func testNewFailuresStayLocalAndYieldToRunningWorkAndRequests() {
+        let state = makeState()
+        state.onRequestAutoExpand = { _ in XCTFail("Failure opened the drawer") }
+        state.upsertWebhookSession(session("old", .error))
+        XCTAssertEqual(state.islandActivity, .idle)
+        state.upsertWebhookSession(session())
+        state.upsertWebhookSession(session("build", .error))
+        let reaction = state.lastReaction
+        XCTAssertEqual(reaction?.cue, .failure)
+        XCTAssertEqual(reaction?.sessionID, "build")
+        XCTAssertEqual(state.islandActivity, .error)
+        state.upsertWebhookSession(session("build", .error))
+        XCTAssertEqual(state.lastReaction, reaction)
+        state.upsertWebhookSession(session("other", .running))
+        XCTAssertEqual(state.islandActivity, .running)
+        state.autoPeekOnEvents = false
+        state.enqueueApproval(approval("a", session: "review"))
+        let approval = state.lastReaction
+        state.upsertWebhookSession(session("other", .error))
+        XCTAssertEqual(state.lastReaction, approval)
+        XCTAssertEqual(state.islandActivity, .waitingApproval)
+        XCTAssertNil(state.activePeekEvent)
+    }
+
+    func testFirstMonitorScanAndRepeatedErrorsAreSilent() {
+        let state = makeState()
+        state.updateClaudeLocalSessions([session("a", .error)])
+        XCTAssertNil(state.lastReaction)
+        state.updateClaudeLocalSessions([session("a", .running)])
+        state.updateClaudeLocalSessions([session("a", .error)])
+        let failure = state.lastReaction
+        XCTAssertEqual(failure?.cue, .failure)
+        state.updateClaudeLocalSessions([session("a", .error)])
+        XCTAssertEqual(state.lastReaction, failure)
+        state.updateClaudeLocalSessions([])
+        XCTAssertEqual(state.islandActivity, .idle)
+    }
+
     func testQueueKeepsSelectionAndResolvesEachRequestOnce() {
         let state = makeState()
         var decisions: [String] = []
