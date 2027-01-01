@@ -1,244 +1,240 @@
 import SwiftUI
 
-/// Expressive 11x9 pixel-art companion with distinct multi-frame animations for:
-/// - running: energetic blue bounce, scanning eyes, alternating feet & floating work sparks
-/// - waitingApproval (问询/待处理): amber jumping wave, wide eyes & blinking alert pixel badge
-/// - completed (完成): emerald happy ^ ^ smiling eyes, raised victory arms & twinkling stars
-/// - error: coral shake with X eyes
-/// - idle: gentle calm breathing & occasional blink
+/// All poses share an 11 x 9 grid. The visor gives the eyes contrast even at menu bar size.
+enum PixelPose: CaseIterable {
+    case rest, blink, lookLeft, lookRight, crouch, lifted, smiling, celebrate, glint
+    case listening, waving, concerned, wink, smallHeart, heart, trail, star, twinkle
+
+    // + lit edge, # body, = shadow, v visor, o eye, * spark.
+    var rows: [String] {
+        switch self {
+        case .rest, .blink, .lookLeft, .lookRight, .listening, .concerned, .wink:
+            let eyes: String
+            switch self {
+            case .lookLeft: eyes = ".#ovvvovv#."
+            case .lookRight: eyes = ".#vvovvvo#."
+            case .wink: eyes = ".#vvvvvov#."
+            case .blink: eyes = ".#vvvvvvv#."
+            case .concerned: eyes = ".#vvovovv#."
+            default: eyes = ".#vovvvov#."
+            }
+            let lowerEyes: String
+            switch self {
+            case .wink: lowerEyes = ".#oovvvov#."
+            case .blink: lowerEyes = ".#oovvvoo#."
+            case .concerned: lowerEyes = ".#vovvvov#."
+            default: lowerEyes = eyes
+            }
+            let feet: String
+            switch self {
+            case .lookLeft: feet = "..==...=..."
+            case .lookRight: feet = "...=...==.."
+            default: feet = "..==...==.."
+            }
+            return [
+                self == .listening ? ".........*." : "...........",
+                "...+...+...", "..+++++++..", ".#########.", eyes, lowerEyes,
+                self == .listening ? ".=#######+#" : ".=#######=.",
+                "..=======..", feet
+            ]
+        case .crouch:
+            return [
+                "...........", "...........", "...+...+...", "..+++++++..", ".#########.",
+                ".#vvvvvvv#.", ".#oovvvoo#.", "..#######..", "..==...==.."
+            ]
+        case .lifted:
+            return [
+                "...+...+...", "..+++++++..", ".#########.", ".#vovvvov#.", ".#vovvvov#.",
+                ".=#######=.", "..=======..", "...=...=...", "..........."
+            ]
+        case .waving:
+            return [
+                ".*.+..+....", "..++++++..+", ".#######..+", ".#vovvov##.",
+                ".#vovvov#..", ".=######=..", "..======...", "..=....=...", "..........."
+            ]
+        case .smiling, .celebrate, .glint:
+            let up = self != .smiling
+            let spark = self == .celebrate ? "*..+...+..*" : "...+.*.+..."
+            return [
+                up ? spark : "...........",
+                up ? (self == .glint ? ".*+++++++*." : "..+++++++..") : "...+...+...",
+                up ? ".#########." : "..+++++++..",
+                up ? ".#vovvvov#." : ".#########.",
+                up ? "+#ovovovo#+" : ".#vovvvov#.",
+                up ? ".=#######=." : ".#ovovovo#.",
+                up ? "..=======.." : ".=#######=.",
+                up ? "..=.....=.." : "..=======..",
+                up ? "..........." : "..==...==.."
+            ]
+        case .smallHeart:
+            return [
+                "...........", "...........", "....#.#....", "...#++##...", "...#####...",
+                "....###....", ".....=.....", "...........", "..........."
+            ]
+        case .heart:
+            return [
+                "...........", "..++...++..", ".+oo+.+###.", ".+o######=.", ".########=.",
+                "..######=..", "...####=...", "....##=....", ".....=....."
+            ]
+        case .trail:
+            return [
+                "...........", "...........", "...........", "...........", ".......*...",
+                ".....*+o+..", "...+#..*...", ".==........", "..........."
+            ]
+        case .star:
+            return [
+                "......*....", ".....+o+...", "...++ooo++.", ".....+o+...", "...+#.*....",
+                "..+#.......", ".#.........", "=..........", "..........."
+            ]
+        case .twinkle:
+            return [
+                "...........", "........*..", ".......*o*.", "........*..", "...........",
+                ".....+.....", "..=........", "...........", "..........."
+            ]
+        }
+    }
+
+    static func reaction(_ cue: PixelCue, phase: PixelReaction.Phase) -> Self {
+        let poses: [Self]
+        switch cue {
+        case .taskCompleted: poses = [.crouch, .lifted, .celebrate, .glint, .smiling, .smiling]
+        case .approval: poses = [.lookRight, .listening, .waving, .listening, .waving, .listening]
+        case .heart: poses = [.wink, .smallHeart, .heart, .heart, .smallHeart, .rest]
+        case .star: poses = [.lookLeft, .trail, .star, .star, .twinkle, .rest]
+        default: poses = [.rest, .crouch, .wink, .wink, .rest, .rest]
+        }
+        return poses[phase.rawValue]
+    }
+}
+
 struct PixelMascotView: View {
     let state: SessionActivityState
     var size: CGFloat = 24
-    var calm: Bool = false
-    var animated: Bool = true
+    var calm = false
+    var animated = true
+    var reaction: PixelReaction?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var bodyColor: Color {
+    private var restingPose: PixelPose {
         switch state {
-        case .running: return Color(red: 0.36, green: 0.66, blue: 1.0)
-        case .waitingApproval: return Color(red: 0.98, green: 0.74, blue: 0.24)
-        case .completed: return Color(red: 0.24, green: 0.86, blue: 0.56)
-        case .error: return Color(red: 0.96, green: 0.38, blue: 0.40)
-        case .idle: return Color(red: 0.58, green: 0.64, blue: 0.74)
-        }
-    }
-
-    private var accentColor: Color {
-        switch state {
-        case .running: return Color(red: 0.62, green: 0.88, blue: 1.0)
-        case .waitingApproval: return Color(red: 1.0, green: 0.92, blue: 0.55)
-        case .completed: return Color(red: 0.72, green: 1.0, blue: 0.84)
-        case .error: return Color(red: 1.0, green: 0.72, blue: 0.72)
-        case .idle: return Color.white.opacity(0.75)
-        }
-    }
-
-    // Pixel legend:
-    // 0 = empty, 1 = primary body, 2 = bright white eyes/highlight, 3 = accent sparkle/badge
-    private func grid(frame: Int) -> [[Int]] {
-        let f4 = frame % 4
-
-        switch state {
-        case .running:
-            // 4-frame lively bounce + scanning eyes + alternating little feet + floating cyan sparks
-            switch f4 {
-            case 0:
-                return [
-                    [0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 1, 1, 2, 1, 1, 1, 2, 1, 1, 0],
-                    [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0],
-                    [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-                ]
-            case 1:
-                return [
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 1, 1, 1, 2, 1, 1, 1, 2, 1, 0],
-                    [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-                ]
-            case 2:
-                return [
-                    [0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 1, 1, 1, 2, 1, 1, 1, 2, 1, 0],
-                    [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-                ]
-            default:
-                return [
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 3],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 1, 2, 1, 1, 1, 2, 1, 1, 1, 0],
-                    [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-                ]
-            }
-
-        case .waitingApproval:
-            // 4-frame asking/attention animation: raised waving arms + blinking '?' / '!' pixel spark
-            let spark = (f4 % 2 == 0) ? 3 : 0
-            if f4 == 0 || f4 == 2 {
-                return [
-                    [0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 0],
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 0],
-                    [1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1],
-                    [0, 1, 1, 2, 1, 1, 1, 2, 1, 1, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-                ]
-            } else {
-                return [
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, spark, 0],
-                    [1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1],
-                    [0, 1, 1, 2, 1, 1, 1, 2, 1, 1, 0],
-                    [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-                ]
-            }
-
-        case .completed:
-            if calm {
-                // Serene resting emerald companion for older completed sessions: no jumping or flashing stars.
-                let blink = (frame % 22 == 21)
-                let eye = blink ? 1 : 2
-                return [
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 1, 1, eye, 1, 1, 1, eye, 1, 1, 0],
-                    [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-                ]
-            }
-            // 4-frame happy celebration: smiling ^ ^ eyes + victory arms + twinkling stars!
-            if f4 == 0 || f4 == 2 {
-                let s1 = (f4 == 0) ? 3 : 0
-                let s2 = (f4 == 2) ? 3 : 0
-                return [
-                    [s1, 0, 0, 0, 0, s2, 0, 0, 0, 0, s1],
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                    [1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1],
-                    [0, 1, 1, 2, 1, 1, 1, 2, 1, 1, 0],
-                    [0, 1, 2, 1, 2, 1, 2, 1, 2, 1, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-                ]
-            } else {
-                return [
-                    [0, 3, 0, 1, 0, 0, 0, 1, 0, 3, 0],
-                    [1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1],
-                    [0, 1, 1, 2, 1, 1, 1, 2, 1, 1, 0],
-                    [0, 1, 2, 1, 2, 1, 2, 1, 2, 1, 0],
-                    [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                    [0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-                ]
-            }
-
-        case .error:
-            return [
-                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                [0, 1, 2, 1, 2, 1, 2, 1, 2, 1, 0],
-                [0, 1, 1, 2, 1, 1, 1, 2, 1, 1, 0],
-                [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                [0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0],
-                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-            ]
-
-        case .idle:
-            let blink = (frame % 14 == 13)
-            let eye = blink ? 1 : 2
-            return [
-                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                [0, 1, 1, eye, 1, 1, 1, eye, 1, 1, 0],
-                [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0],
-                [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0],
-                [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-            ]
+        case .running, .idle: return .rest
+        case .waitingApproval: return .listening
+        case .completed: return calm ? .rest : .smiling
+        case .error: return .concerned
         }
     }
 
     var body: some View {
-        if !animated || reduceMotion || state == .error {
-            sprite(frame: 0)
-        } else {
-            TimelineView(.animation(minimumInterval: 0.24)) { timeline in
-                sprite(frame: Int(timeline.date.timeIntervalSinceReferenceDate / 0.24))
+        if let reaction, reaction.phase(at: .now, reduced: reduceMotion) != .rest {
+            TimelineView(.explicit(reaction.dates(reduced: reduceMotion))) { tick in
+                let phase = reaction.phase(at: tick.date, reduced: reduceMotion)
+                if phase == .rest {
+                    ambient
+                } else {
+                    sprite(.reaction(reaction.cue, phase: phase), activity: reaction.cue.activity)
+                }
             }
+            .id(reaction.start)
+        } else {
+            ambient
         }
     }
 
-    private func sprite(frame: Int) -> some View {
-        Canvas { context, canvasSize in
-            let matrix = grid(frame: frame)
-            let rows = matrix.count
-            let cols = matrix[0].count
-            let cellW = canvasSize.width / CGFloat(cols)
-            let cellH = canvasSize.height / CGFloat(rows)
-            let pixelSize = min(cellW, cellH)
-            let offsetX = (canvasSize.width - pixelSize * CGFloat(cols)) / 2
-            let offsetY = (canvasSize.height - pixelSize * CGFloat(rows)) / 2
+    @ViewBuilder private var ambient: some View {
+        if animated && !reduceMotion && (state == .running || state == .idle) {
+            TimelineView(.animation(minimumInterval: 0.20)) { tick in
+                let frame = Int(tick.date.timeIntervalSinceReferenceDate * 5)
+                let scan: [PixelPose] = [.rest, .lookRight, .lookRight, .rest, .rest, .lookLeft, .lookLeft, .rest]
+                let blink: PixelPose = frame % 26 == 25 ? .blink : .rest
+                sprite(state == .running ? scan[frame % scan.count] : blink, activity: state)
+            }
+        } else {
+            sprite(restingPose, activity: state)
+        }
+    }
 
-            for r in 0..<rows {
-                for c in 0..<cols {
-                    let val = matrix[r][c]
-                    guard val > 0 else { continue }
-                    let rect = CGRect(
-                        x: offsetX + CGFloat(c) * pixelSize + 0.25,
-                        y: offsetY + CGFloat(r) * pixelSize + 0.25,
-                        width: max(0.8, pixelSize - 0.5),
-                        height: max(0.8, pixelSize - 0.5)
-                    )
-                    let fill: Color
-                    switch val {
-                    case 2: fill = .white
-                    case 3: fill = accentColor
-                    default: fill = bodyColor
+    private func sprite(_ pose: PixelPose, activity: SessionActivityState) -> some View {
+        PixelSprite(pose: pose, activity: activity, size: size)
+    }
+}
+
+struct PixelSprite: View {
+    let pose: PixelPose
+    let activity: SessionActivityState
+    let size: CGFloat
+    @Environment(\.displayScale) private var scale
+
+    private var ink: (base: UInt32, light: UInt32, shade: UInt32) {
+        switch pose {
+        case .heart, .smallHeart: return (0xFF729F, 0xFFB6CE, 0xCC416D)
+        case .trail, .star, .twinkle: return (0x9B84FF, 0xC1B6FF, 0x6753C7)
+        default: break
+        }
+        switch activity {
+        case .running: return (0x5CA8FF, 0xA5DBFF, 0x3774D4)
+        case .waitingApproval: return (0xFABD3D, 0xFFE5A2, 0xCA7920)
+        case .completed: return (0x3DDB8F, 0xA0F5CA, 0x19996B)
+        case .error: return (0xF56166, 0xFFB2A9, 0xBA414D)
+        case .idle: return (0x94A3BD, 0xDCE6F7, 0x60718E)
+        }
+    }
+
+    var body: some View {
+        let palette = ink
+        return Canvas { context, bounds in
+            // Snap both edges to backing pixels, so adjoining cells share one edge on 1x and 2x screens.
+            let cell = min(bounds.width / 11, bounds.height / 9)
+            func edge(_ index: Int) -> CGFloat {
+                (CGFloat(index) * cell * scale).rounded() / scale
+            }
+            for (y, row) in pose.rows.enumerated() {
+                for (x, pixel) in row.enumerated() {
+                    let color: Color
+                    switch pixel {
+                    case "#": color = Color(hex: palette.base)
+                    case "+": color = Color(hex: palette.light)
+                    case "=": color = Color(hex: palette.shade)
+                    case "v": color = Color(hex: 0x101623)
+                    case "o", "*": color = .white
+                    default: continue
                     }
-                    context.fill(Path(roundedRect: rect, cornerRadius: 0.6), with: .color(fill))
+                    let rect = CGRect(x: edge(x), y: edge(y),
+                                      width: edge(x + 1) - edge(x), height: edge(y + 1) - edge(y))
+                    context.fill(Path(rect), with: .color(color), style: FillStyle(antialiased: false))
                 }
             }
         }
-        .frame(width: size, height: size * 0.84)
+        .frame(width: size, height: size * 9 / 11)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Play is confined to the empty state and Settings. No gesture competes with a session or approval.
+struct CompanionButton: View {
+    @EnvironmentObject var state: AppState
+    let size: CGFloat
+    var preview: PixelReaction?
+    @State private var surprise: PixelReaction?
+
+    private var latest: PixelReaction? {
+        guard let surprise, surprise.start > (preview?.start ?? .distantPast) else { return preview }
+        return surprise
+    }
+
+    var body: some View {
+        Button {
+            let cue: PixelCue = surprise?.cue == .heart ? .star : .heart
+            surprise = PixelReaction(cue)
+            if state.soundEnabled { SoundService.shared.play(cue) }
+        } label: {
+            PixelMascotView(state: .idle, size: size, reaction: latest)
+                .frame(width: size + 8, height: size)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("和像素伙伴打招呼")
+        .accessibilityHint(surprise?.cue == .heart ? "再点一下看流星" : "点一下看爱心")
+        .help("点一下，和像素伙伴打招呼")
     }
 }

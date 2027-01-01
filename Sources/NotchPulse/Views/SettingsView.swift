@@ -10,6 +10,7 @@ private enum SettingsTab: String, CaseIterable {
 struct SettingsView: View {
     @EnvironmentObject var state: AppState
     @State private var selectedTab: SettingsTab = .general
+    @State private var preview: PixelReaction?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -78,7 +79,7 @@ struct SettingsView: View {
     private var generalTab: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Toggle("提示音（任务完成 / 待审批）", isOn: $state.soundEnabled)
+                Toggle("提示音", isOn: $state.soundEnabled)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .font(.system(size: 11.5))
@@ -132,9 +133,7 @@ struct SettingsView: View {
                         let selected = state.soundTheme == theme
                         Button {
                             state.soundTheme = theme
-                            if state.soundEnabled {
-                                SoundService.shared.playStepDone()
-                            }
+                            showPreview(.click)
                         } label: {
                             Text(theme.rawValue)
                                 .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
@@ -152,10 +151,28 @@ struct SettingsView: View {
 
                 Spacer()
 
-                HStack(spacing: 4) {
-                    previewChip("完成") { SoundService.shared.playTaskCompleted() }
-                    previewChip("待处理") { SoundService.shared.playApprovalRequested() }
-                    previewChip("微触") { SoundService.shared.playClick() }
+                Toggle("仅重要提醒", isOn: $state.alertsOnly)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.system(size: 11))
+                    .fixedSize()
+                    .help("只在任务完成或需要处理时发声。手动试听仍可用。")
+            }
+
+            HStack(spacing: 8) {
+                Text("效果预览")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .frame(width: 78, alignment: .leading)
+                CompanionButton(size: 32, preview: preview)
+                previewChip("轻触") { showPreview(.click) }
+                previewChip("待处理") { showPreview(.approval) }
+                previewChip("完成") { showPreview(.taskCompleted) }
+                Spacer(minLength: 0)
+                if !state.soundEnabled {
+                    Text("已静音，仅预览动作")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.68))
                 }
             }
 
@@ -284,7 +301,7 @@ struct SettingsView: View {
                     .foregroundColor(.white.opacity(0.92))
                 Spacer()
                 actionButton(state.isRefreshingQuota ? "同步中…" : "立即同步", icon: "arrow.clockwise") {
-                    if state.soundEnabled { SoundService.shared.playClick() }
+                    if state.soundEnabled { SoundService.shared.play(.click) }
                     state.onRequestQuotaRefresh?()
                 }
                 .disabled(state.isRefreshingQuota || !AppState.quotaProviders.contains { state.quotaAccess(for: $0).canRefresh })
@@ -340,6 +357,11 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    private func showPreview(_ cue: PixelCue) {
+        preview = PixelReaction(cue)
+        if state.soundEnabled { SoundService.shared.play(cue, preview: true) }
     }
 
     private func previewChip(_ title: String, action: @escaping () -> Void) -> some View {

@@ -66,7 +66,7 @@ struct QuotaProviderSwitcher: View {
         let summary = snap.compactSummary(remaining: state.showQuotaRemaining)
 
         return Button {
-            if state.soundEnabled { SoundService.shared.playClick() }
+            if state.soundEnabled { SoundService.shared.play(.click) }
             withAnimation(.smooth(duration: 0.20)) {
                 state.selectedQuotaProvider = provider
                 state.showSettings = false
@@ -149,7 +149,7 @@ struct UsageDetailView: View {
                 }
 
                 Button {
-                    if state.soundEnabled { SoundService.shared.playClick() }
+                    if state.soundEnabled { SoundService.shared.play(.click) }
                     state.onRequestQuotaRefresh?()
                 } label: {
                     Image(systemName: state.isRefreshingQuota ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise")

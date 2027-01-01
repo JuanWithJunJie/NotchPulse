@@ -38,6 +38,7 @@ struct SessionAccordionRowView: View {
     var onToggle: () -> Void
 
     @State private var isHovering = false
+    @State private var tap: PixelReaction?
 
     private var needsHumanAction: Bool {
         hasPendingApproval || session.state == .waitingApproval
@@ -62,7 +63,7 @@ struct SessionAccordionRowView: View {
     }
 
     var body: some View {
-        // Relative times and the five-minute celebration expire even on an idle pinned panel.
+        // Update timestamps and the calm pose even on an idle pinned panel.
         TimelineView(.periodic(from: .now, by: 15)) { _ in
             let text = SessionRowText(session: session, expanded: isExpanded, showsActionCard: showsActionCard)
             VStack(alignment: .leading, spacing: 0) {
@@ -87,12 +88,18 @@ struct SessionAccordionRowView: View {
     private static let jumpWidth: CGFloat = 26
 
     private func header(_ text: SessionRowText) -> some View {
-        Button(action: onToggle) {
+        Button {
+            if session.state == .running && !needsHumanAction {
+                tap = PixelReaction(.click)
+            }
+            onToggle()
+        } label: {
             HStack(spacing: 0) {
                 let calm = !needsHumanAction && session.state == .completed && !session.isFreshlyCompleted
+                let activity = needsHumanAction ? SessionActivityState.waitingApproval : session.state
                 PixelMascotView(
-                    state: needsHumanAction ? .waitingApproval : session.state,
-                    size: 20, calm: calm, animated: isExpanded || isHovering || needsHumanAction
+                    state: activity, size: 20, calm: calm, animated: isExpanded || isHovering,
+                    reaction: activity == .running ? tap : state.reaction(for: activity, sessionID: session.id)
                 )
                 .opacity(calm && !isExpanded && !isHovering ? 0.74 : 1)
                 .accessibilityHidden(true)
@@ -250,7 +257,7 @@ struct SessionAccordionRowView: View {
     }
 
     private func jump() {
-        if state.soundEnabled { SoundService.shared.playClick() }
+        if state.soundEnabled { SoundService.shared.play(.click) }
         state.jumpToSession(session)
     }
 }

@@ -68,7 +68,7 @@ struct TaskListView: View {
 
             if hiddenCount > 0 || (state.expandAllTasks && tasks.count > maxCollapsedCount) {
                 Button {
-                    if state.soundEnabled { SoundService.shared.playClick() }
+                    if state.soundEnabled { SoundService.shared.play(.click) }
                     state.expandAllTasks.toggle()
                 } label: {
                     Text(state.expandAllTasks ? "收起任务" : "展开其余 \(hiddenCount) 项")

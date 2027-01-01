@@ -384,7 +384,7 @@ final class NotchWindowController: NSObject {
         }
 
         if playExpandSound && !wasExpanded && state.soundEnabled {
-            SoundService.shared.playExpand()
+            SoundService.shared.play(.expand)
         }
 
         DispatchQueue.main.async { [weak self] in
@@ -411,7 +411,7 @@ final class NotchWindowController: NSObject {
         state.showUsageDetail = false
 
         if wasExpanded && state.soundEnabled {
-            SoundService.shared.playCollapse()
+            SoundService.shared.play(.collapse)
         }
 
         state.isExpanded = false

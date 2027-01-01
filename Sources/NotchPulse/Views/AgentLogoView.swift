@@ -194,7 +194,7 @@ struct AgentLogoView: View {
             }
 
         case .webhook:
-            PixelMascotView(state: state, size: size)
+            PixelMascotView(state: state, size: size, animated: false)
         }
     }
 }

@@ -222,7 +222,7 @@ Because NotchPulse floats above every macOS application window (`NSPanel.Level.s
 - Accordion and page changes settle in 200 ms. Hover feedback takes 120 ms. Respect Reduce Motion for the shell, companions, and waveform.
 - **Hover Hysteresis**: `65ms` expand delay (prevents accidental triggers when sweeping to the menu bar) and `220ms` collapse delay (forgiving diagonal cursor exits).
 - The 10-second peek starts one timer. A local timeline drives the 2pt countdown line, amber for attention and green for completion. Entering the drawer cancels the countdown.
-- **Audio Priority & Non-Overlap**: Default sound pack `"街机"` uses pre-rendered original NES 8-bit chiptune WAVs played via `/usr/bin/afplay` with macOS App Nap disabled. Hover-expand chimes never interrupt or overlap high-priority completion or attention jingles.
+- Audio uses one serial playback queue and AVAudioPlayer. The default 琉璃 theme synthesizes short glass-like cues in memory. Saved theme choices persist. Real requests take priority over completions, steps, controls and manual previews. Muting stops playback and blocks previews. 仅重要提醒 keeps automatic sounds for completions and human requests only.
 
 ---
 
@@ -254,15 +254,15 @@ Inner components step down concentrically to maintain consistent optical thickne
 - **Right Wing**: Four `24×22pt` icon buttons spaced at `4pt`: Sound (`speaker.wave.2.fill`), Pin (`pin`), Settings (`gearshape.fill`), and Collapse (`chevron.up`).
 
 ### 2. Pixel Companion (`PixelMascotView`)
-An 11×9 rounded-pixel matrix rendered in SwiftUI `Canvas` with `0.24s` frame cadence:
-- **Running** (`#5CA8FF`): 4-frame bounce, scanning eyes, alternating feet, floating cyan sparks.
-- **Waiting / Asking** (`#FABD3D`): Raised waving arms + blinking pixel alert spark.
-- **Freshly Completed** (`#3DDB8F`, `<5m` or `25s` ear celebration): Happy `^ ^` smiling eyes, raised victory arms, twinkling stars.
-- **Calm Completed** (`#3DDB8F`, `calm: true` when `≥5m` old): Serene resting emerald sprite with gentle slow blink and no bouncing stars — preventing stale rows from stealing focus.
-- **Idle** (`#94A3BD`): Calm breathing posture with an occasional 14-tick blink.
+Every pose uses the same 11×9 grid. Lit upper edges, darker feet, and a dark visor keep the eyes legible at 20pt. Snap cell boundaries to the display scale.
+
+- Running eyes scan in blue when the companion is active. A tap on a running session gets one wink. Idle eyes blink occasionally. Errors keep a still coral expression.
+- Human requests raise an amber hand at 200 ms. Completions raise both arms at 240 ms. These key poses share timing with the second sound attack in 琉璃. The brief motion settles into an informative still pose. The notch retains the green status for 25 seconds when no higher-priority work needs the space. Completed rows settle into the calm variant after five minutes.
+- Reduce Motion shows the key pose without cycling frames. Reopening the drawer never restarts a celebration.
+- The companion in Settings and the empty state alternates a heart and a shooting star on activation. Session and approval controls have no hidden actions.
 
 ### 3. Session Accordion Row (`SessionAccordionRowView`)
-- Keep the 20pt companion, title, and trailing columns in the same positions across hover and selection. Animate the companion on hover, selection, or a request for input. Other rows use a still frame.
+- Keep the 20pt companion, title, and trailing columns in the same positions across hover and selection. Animate running rows on hover and selection. Brief event reactions belong to the originating session.
 - Reserve 26pt for the jump shortcut and 148pt for the native icon, provider name, recency, and chevron. Progress, secondary labels, and alerts precede the shortcut. The jump button and disclosure button have separate hit targets.
 - A title takes one line at rest and up to two on expansion. Expand a prompt-derived title in place. Preserve distinct prompts even when the first words match.
 - Put details 38pt from the leading edge. Show a question once with a single `去处理` button. Hide the redundant jump button and action when the question or approval provides them.
@@ -286,7 +286,7 @@ An 11×9 rounded-pixel matrix rendered in SwiftUI `Canvas` with `0.24s` frame ca
 ### Do
 - **The Hide-Done-Tasks Rule.** Do hide both the expanded `TaskListView` and the collapsed `N/N` ratio as soon as `unfinishedCount == 0`.
 - **The Zero-Duplication Rule.** Do suppress duplicate `promptPreview`, duplicate `currentAction`, duplicate header `[↗]` jump icons, and redundant top `activePeekEvent` banners whenever the exact same session card is already open below.
-- **The Quiet-After-Celebration Rule.** Do transition completed sessions from lively emerald stars to a calm resting smile after 5 minutes (and return collapsed notch ears to serene `.idle` after 25 seconds), so motion always signifies live urgency.
+- Let each celebration finish once. Keep the settled expression visible until the session becomes calm.
 - **Do** use native `NSWorkspace.shared.icon(forFile:)` app icons for Antigravity, Claude Code, Codex/ChatGPT, DeepSeek Harness, and iTerm2, with crisp vector fallbacks if uninstalled.
 - **Do** validate real hardware notch dimensions dynamically via `NSScreen` and preserve `24pt` horizontal breathing room beyond the physical camera bezel.
 

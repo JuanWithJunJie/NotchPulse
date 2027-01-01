@@ -52,7 +52,7 @@ struct TopBarView: View {
             let eligible = eligibleProviders
 
             Button {
-                if state.soundEnabled { SoundService.shared.playClick() }
+                if state.soundEnabled { SoundService.shared.play(.click) }
                 if !state.showUsageDetail {
                     state.selectedQuotaProvider = currentQuota.provider
                 }
@@ -134,7 +134,7 @@ struct TopBarView: View {
                 ) {
                     state.soundEnabled.toggle()
                     if state.soundEnabled {
-                        SoundService.shared.playStepDone()
+                        SoundService.shared.play(.stepDone)
                     }
                 }
 
@@ -144,7 +144,7 @@ struct TopBarView: View {
                     activeTint: Color(hex: 0x9ED0FF),
                     helpText: state.isPinned ? "取消固定（移出自动收起）" : "固定展开状态"
                 ) {
-                    if state.soundEnabled { SoundService.shared.playClick() }
+                    if state.soundEnabled { SoundService.shared.play(.click) }
                     state.isPinned.toggle()
                 }
 
@@ -153,7 +153,7 @@ struct TopBarView: View {
                     active: state.showSettings,
                     helpText: "设置与监听源"
                 ) {
-                    if state.soundEnabled { SoundService.shared.playClick() }
+                    if state.soundEnabled { SoundService.shared.play(.click) }
                     state.showSettings.toggle()
                     if state.showSettings {
                         state.showUsageDetail = false

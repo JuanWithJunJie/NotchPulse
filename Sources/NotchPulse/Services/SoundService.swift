@@ -1,15 +1,15 @@
-import AppKit
+import AVFoundation
 import Foundation
 
 enum SoundTheme: String, CaseIterable, Codable {
+    case crystal = "琉璃"
     case retroArcade = "街机"
     case appleDynamic = "灵动"
     case modernBamboo = "竹韵"
     case minimalTap = "微触"
 }
 
-/// Plays either original NES-style 8-bit arcade chiptune SFX (25% duty pulse + triangle bass + pitch sweeps)
-/// or studio-mastered built-in macOS Apple UI sounds via native `/usr/bin/afplay`.
+/// A single playback lane for synthesized cues and the system sound themes.
 final class SoundService {
     static let shared = SoundService()
 
@@ -19,208 +19,226 @@ final class SoundService {
 
     private let sampleRate: Double = 44_100
     private let playQueue = DispatchQueue(label: "com.notchpulse.sound-player", qos: .userInteractive)
-    // Access the process on playQueue only. A serial dispatch queue alone does
-    // not serialize afplay, because Process.run returns as soon as it starts.
-    private var currentPlayer: (process: Process, tag: String)?
-    private var fallbackSound: NSSound?
+    // The playback queue owns players and the in-memory sound bank.
+    private var bank: [PixelCue: Data] = [:]
+    private var player: AVAudioPlayer?
+    private var currentPriority = 0
 
     var volume: Float = 0.82
-    var theme: SoundTheme = .retroArcade
+    var theme: SoundTheme = .crystal
+    var enabled = true {
+        didSet {
+            if !enabled {
+                playQueue.async { [weak self] in self?.player?.stop() }
+            }
+        }
+    }
+    var alertsOnly = false
     private(set) var lastPlayedDescription: String = "none"
 
     private init() {}
 
-    // MARK: - Public Sound Triggers
+    func play(_ cue: PixelCue, preview: Bool = false) {
+        guard cue.isAudible(enabled: enabled, alertsOnly: alertsOnly, preview: preview) else { return }
+        let selected = theme
+        let volume = self.volume
+        playQueue.async { [weak self] in
+            guard let self else { return }
+            // Preview sounds may replace one another but never mask a real notification.
+            let optional = preview || cue == .heart || cue == .star
+            let priority = optional ? -1 : Self.priority(for: cue.rawValue)
+            if self.player?.isPlaying == true {
+                guard priority > self.currentPriority || (optional && self.currentPriority <= 0) else { return }
+            }
 
-    func playExpand() {
-        switch theme {
-        case .retroArcade:
-            playRetro(key: "expand", scale: 0.42)
-        case .appleDynamic:
-            playFirstExisting([
+            let next: AVAudioPlayer
+            let gain: Float
+            let description: String
+            do {
+                if selected == .crystal || cue == .heart || cue == .star {
+                    let data = self.bank[cue] ?? self.crystalWav(cue)
+                    self.bank[cue] = data
+                    next = try AVAudioPlayer(data: data)
+                    gain = volume
+                    description = "crystal-\(cue.rawValue)"
+                } else {
+                    guard let file = self.soundFile(cue, theme: selected) else { return }
+                    next = try AVAudioPlayer(contentsOf: file.url)
+                    gain = volume * file.scale
+                    description = "\(file.tag):\(file.url.lastPathComponent)"
+                }
+            } catch {
+                return
+            }
+            next.volume = min(1, max(0, gain))
+            guard next.prepareToPlay() else { return }
+            self.player?.stop()
+            guard next.play() else { return }
+            self.currentPriority = priority
+            self.player = next
+            DispatchQueue.main.async {
+                self.lastPlayedDescription = "\(description)@\(String(format: "%.2f", gain))"
+            }
+        }
+    }
+
+    private struct SoundFile {
+        let url: URL
+        let scale: Float
+        let tag: String
+    }
+
+    private func soundFile(_ cue: PixelCue, theme: SoundTheme) -> SoundFile? {
+        switch (theme, cue) {
+        case (.crystal, _), (_, .heart), (_, .star): return nil
+        case (.retroArcade, .expand):
+            return retroSound(key: "expand", scale: 0.42)
+        case (.appleDynamic, .expand):
+            return firstExisting([
                 "\(sysSounds)/system/head_gestures_partial_nod.caf",
                 "\(sysSounds)/siri/jbl_begin_short.caf",
                 "\(classicSounds)/Tink.aiff"
             ], scale: 0.45, tag: "expand")
-        case .modernBamboo:
-            playFirstExisting([
+        case (.modernBamboo, .expand):
+            return firstExisting([
                 "\(sysSounds)/system/mic_unmute.caf",
                 "\(classicSounds)/Tink.aiff"
             ], scale: 0.45, tag: "expand")
-        case .minimalTap:
-            playFirstExisting([
+        case (.minimalTap, .expand):
+            return firstExisting([
                 "\(sysSounds)/system/head_gestures_partial_nod.caf",
                 "\(classicSounds)/Tink.aiff"
             ], scale: 0.35, tag: "expand")
-        }
-    }
-
-    func playCollapse() {
-        switch theme {
-        case .retroArcade:
-            playRetro(key: "collapse", scale: 0.34)
-        case .appleDynamic:
-            playFirstExisting([
+        case (.retroArcade, .collapse):
+            return retroSound(key: "collapse", scale: 0.34)
+        case (.appleDynamic, .collapse):
+            return firstExisting([
                 "\(sysSounds)/system/head_gestures_partial_shake.caf",
                 "\(classicSounds)/Pop.aiff"
             ], scale: 0.35, tag: "collapse")
-        case .modernBamboo:
-            playFirstExisting([
+        case (.modernBamboo, .collapse):
+            return firstExisting([
                 "\(sysSounds)/system/mic_mute.caf",
                 "\(classicSounds)/Pop.aiff"
             ], scale: 0.35, tag: "collapse")
-        case .minimalTap:
-            playFirstExisting([
+        case (.minimalTap, .collapse):
+            return firstExisting([
                 "\(sysSounds)/system/head_gestures_partial_shake.caf"
             ], scale: 0.25, tag: "collapse")
-        }
-    }
-
-    func playClick() {
-        switch theme {
-        case .retroArcade:
-            playRetro(key: "click", scale: 0.48)
-        case .appleDynamic:
-            playFirstExisting([
+        case (.retroArcade, .click):
+            return retroSound(key: "click", scale: 0.48)
+        case (.appleDynamic, .click):
+            return firstExisting([
                 "\(sysSounds)/system/acknowledgment_sent.caf",
                 "\(classicSounds)/Pop.aiff"
             ], scale: 0.60, tag: "click")
-        case .modernBamboo:
-            playFirstExisting([
+        case (.modernBamboo, .click):
+            return firstExisting([
                 "\(sysSounds)/system/SentMessage.caf",
                 "\(classicSounds)/Pop.aiff"
             ], scale: 0.58, tag: "click")
-        case .minimalTap:
-            playFirstExisting([
+        case (.minimalTap, .click):
+            return firstExisting([
                 "\(classicSounds)/Tink.aiff"
             ], scale: 0.45, tag: "click")
-        }
-    }
-
-    func playStepDone() {
-        switch theme {
-        case .retroArcade:
-            playRetro(key: "coin", scale: 0.85)
-        case .appleDynamic:
-            playFirstExisting([
+        case (.retroArcade, .stepDone):
+            return retroSound(key: "coin", scale: 0.85)
+        case (.appleDynamic, .stepDone):
+            return firstExisting([
                 "\(sysSounds)/siri/jbl_confirm.caf",
                 "\(classicSounds)/Pop.aiff"
             ], scale: 0.85, tag: "stepDone")
-        case .modernBamboo:
-            playFirstExisting([
+        case (.modernBamboo, .stepDone):
+            return firstExisting([
                 "\(alertModern)/Bamboo.m4r",
                 "\(classicSounds)/Pop.aiff"
             ], scale: 0.85, tag: "stepDone")
-        case .minimalTap:
-            playFirstExisting([
+        case (.minimalTap, .stepDone):
+            return firstExisting([
                 "\(sysSounds)/system/acknowledgment_sent.caf",
                 "\(classicSounds)/Pop.aiff"
             ], scale: 0.72, tag: "stepDone")
-        }
-    }
-
-    func playTaskCompleted() {
-        switch theme {
-        case .retroArcade:
-            playRetro(key: "stageClear", scale: 0.95)
-        case .appleDynamic:
-            playFirstExisting([
+        case (.retroArcade, .taskCompleted):
+            return retroSound(key: "stageClear", scale: 0.95)
+        case (.appleDynamic, .taskCompleted):
+            return firstExisting([
                 "\(sysSounds)/system/payment_success.aif",
                 "\(alertModern)/Complete.m4r",
                 "\(classicSounds)/Glass.aiff"
             ], scale: 1.0, tag: "taskCompleted")
-        case .modernBamboo:
-            playFirstExisting([
+        case (.modernBamboo, .taskCompleted):
+            return firstExisting([
                 "\(alertModern)/Complete.m4r",
                 "\(sysSounds)/system/payment_success.aif",
                 "\(classicSounds)/Glass.aiff"
             ], scale: 1.0, tag: "taskCompleted")
-        case .minimalTap:
-            playFirstExisting([
+        case (.minimalTap, .taskCompleted):
+            return firstExisting([
                 "\(classicSounds)/Glass.aiff"
             ], scale: 0.90, tag: "taskCompleted")
-        }
-    }
-
-    func playApprovalRequested() {
-        switch theme {
-        case .retroArcade:
-            playRetro(key: "questionBlock", scale: 0.95)
-        case .appleDynamic:
-            playFirstExisting([
+        case (.retroArcade, .approval):
+            return retroSound(key: "questionBlock", scale: 0.95)
+        case (.appleDynamic, .approval):
+            return firstExisting([
                 "\(sysSounds)/system/media_handoff.caf",
                 "\(alertModern)/Note.m4r",
                 "\(classicSounds)/Ping.aiff"
             ], scale: 1.0, tag: "approval")
-        case .modernBamboo:
-            playFirstExisting([
+        case (.modernBamboo, .approval):
+            return firstExisting([
                 "\(alertModern)/Note.m4r",
                 "\(classicSounds)/Ping.aiff"
             ], scale: 1.0, tag: "approval")
-        case .minimalTap:
-            playFirstExisting([
+        case (.minimalTap, .approval):
+            return firstExisting([
                 "\(classicSounds)/Ping.aiff"
             ], scale: 0.90, tag: "approval")
-        }
-    }
-
-    func playAllow() {
-        switch theme {
-        case .retroArcade:
-            playRetro(key: "powerUp", scale: 0.88)
-        case .appleDynamic:
-            playFirstExisting([
+        case (.retroArcade, .allow):
+            return retroSound(key: "powerUp", scale: 0.88)
+        case (.appleDynamic, .allow):
+            return firstExisting([
                 "\(sysSounds)/siri/jbl_confirm.caf",
                 "\(sysSounds)/system/payment_success.aif",
                 "\(classicSounds)/Glass.aiff"
             ], scale: 0.90, tag: "allow")
-        case .modernBamboo:
-            playFirstExisting([
+        case (.modernBamboo, .allow):
+            return firstExisting([
                 "\(alertModern)/Popcorn.m4r",
                 "\(classicSounds)/Glass.aiff"
             ], scale: 0.88, tag: "allow")
-        case .minimalTap:
-            playFirstExisting([
+        case (.minimalTap, .allow):
+            return firstExisting([
                 "\(sysSounds)/system/head_gestures_double_nod.caf",
                 "\(classicSounds)/Pop.aiff"
             ], scale: 0.82, tag: "allow")
-        }
-    }
-
-    func playDeny() {
-        switch theme {
-        case .retroArcade:
-            playRetro(key: "bump", scale: 0.82)
-        case .appleDynamic:
-            playFirstExisting([
+        case (.retroArcade, .deny):
+            return retroSound(key: "bump", scale: 0.82)
+        case (.appleDynamic, .deny):
+            return firstExisting([
                 "\(sysSounds)/system/payment_failure.aif",
                 "\(classicSounds)/Basso.aiff"
             ], scale: 0.88, tag: "deny")
-        case .modernBamboo:
-            playFirstExisting([
+        case (.modernBamboo, .deny):
+            return firstExisting([
                 "\(sysSounds)/siri/jbl_cancel.caf",
                 "\(classicSounds)/Basso.aiff"
             ], scale: 0.85, tag: "deny")
-        case .minimalTap:
-            playFirstExisting([
+        case (.minimalTap, .deny):
+            return firstExisting([
                 "\(sysSounds)/system/head_gestures_double_shake.caf",
                 "\(classicSounds)/Basso.aiff"
             ], scale: 0.80, tag: "deny")
         }
     }
 
-    // MARK: - Native afplay Audio Playback
-
-    private func playRetro(key: String, scale: Float) {
-        guard let path = retroFile(for: key) else { return }
-        playFile(path: path, scale: scale, tag: "retro-\(key)")
+    private func retroSound(key: String, scale: Float) -> SoundFile? {
+        guard let path = retroFile(for: key) else { return nil }
+        return SoundFile(url: URL(fileURLWithPath: path), scale: scale, tag: "retro-\(key)")
     }
 
-    private func playFirstExisting(_ paths: [String], scale: Float, tag: String) {
-        guard let matchedPath = paths.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
-            return
-        }
-        playFile(path: matchedPath, scale: scale, tag: tag)
+    private func firstExisting(_ paths: [String], scale: Float, tag: String) -> SoundFile? {
+        guard let path = paths.first(where: { FileManager.default.fileExists(atPath: $0) }) else { return nil }
+        return SoundFile(url: URL(fileURLWithPath: path), scale: scale, tag: tag)
     }
 
     static func priority(for tag: String) -> Int {
@@ -232,43 +250,50 @@ final class SoundService {
         }
     }
 
-    private func playFile(path: String, scale: Float, tag: String) {
-        let gain = max(0.10, min(1.0, self.volume * scale))
-        let fileName = URL(fileURLWithPath: path).lastPathComponent
-        let description = "\(tag):\(fileName)@\(String(format: "%.2f", gain))"
-
-        playQueue.async { [weak self] in
-            guard let self else { return }
-            if let current = self.currentPlayer, current.process.isRunning {
-                guard Self.priority(for: tag) > Self.priority(for: current.tag) else { return }
-                current.process.terminate()
-            }
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
-            proc.arguments = ["-v", String(format: "%.2f", gain), path]
-            proc.standardOutput = FileHandle.nullDevice
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                self.currentPlayer = (proc, tag)
-                DispatchQueue.main.async { self.lastPlayedDescription = description }
-            } catch {
-                DispatchQueue.main.async {
-                    guard self.fallbackSound?.isPlaying != true,
-                          let sound = NSSound(contentsOfFile: path, byReference: true) else { return }
-                    sound.volume = gain
-                    if sound.play() {
-                        self.fallbackSound = sound
-                        self.lastPlayedDescription = description
-                    }
-                }
-            }
+    // Short, non-looping UI sounds. The stepped fundamental provides the pixel
+    // texture, with a quieter, bright transient for the glass edge.
+    func crystalWav(_ cue: PixelCue) -> Data {
+        func tap(_ pitch: Double, to end: Double? = nil, at start: Double = 0,
+                 length: Double, gain: Double) -> ChipTone {
+            ChipTone(freq: pitch, endFreq: end, start: start, duration: length,
+                     gain: gain, wave: .glass, decayRate: 4.6)
         }
+
+        let tones: [ChipTone]
+        switch cue {
+        case .expand:
+            tones = [tap(470, to: 720, length: 0.105, gain: 0.14)]
+        case .collapse:
+            tones = [tap(510, to: 340, length: 0.080, gain: 0.12)]
+        case .click:
+            tones = [tap(810, to: 660, length: 0.055, gain: 0.16)]
+        case .stepDone:
+            tones = [tap(720, to: 860, length: 0.13, gain: 0.21)]
+        case .taskCompleted:
+            tones = [tap(590, length: 0.32, gain: 0.33),
+                     tap(895, at: cue.accent, length: 0.42, gain: 0.30),
+                     tap(448, at: cue.accent, length: 0.32, gain: 0.12)]
+        case .approval:
+            tones = [tap(760, to: 820, length: 0.16, gain: 0.36),
+                     tap(760, to: 1010, at: cue.accent, length: 0.28, gain: 0.39)]
+        case .allow:
+            tones = [tap(560, to: 840, length: 0.19, gain: 0.27)]
+        case .deny:
+            tones = [tap(410, to: 275, length: 0.17, gain: 0.28)]
+        case .heart:
+            tones = [tap(408, to: 492, length: 0.22, gain: 0.23),
+                     tap(515, to: 602, at: cue.accent, length: 0.32, gain: 0.25)]
+        case .star:
+            tones = [tap(464, to: 1280, length: 0.39, gain: 0.20),
+                     tap(1240, at: cue.accent, length: 0.31, gain: 0.21)]
+        }
+        return renderChipWav(tones)
     }
 
     // MARK: - Authentic Original NES / 8-Bit Chiptune Synthesizer
 
     private enum ChipWave {
+        case glass
         case pulse25   // Classic bright NES 25% duty cycle pulse
         case pulse50   // Warm hollow 50% square
         case pulse125  // Crisp snappy 12.5% pluck
@@ -403,6 +428,11 @@ final class SoundService {
 
                 let rawOsc: Double
                 switch tone.wave {
+                case .glass:
+                    let angle = 2 * Double.pi * phase
+                    let stepped = (sin(angle) * 16).rounded() / 16
+                    let edge = sin(angle * 3) * 0.10 + sin(angle * 5) * 0.045
+                    rawOsc = stepped * 0.79 + edge * exp(-progress * 9)
                 case .pulse25:
                     rawOsc = phase < 0.25 ? 0.85 : -0.85
                 case .pulse50:
@@ -419,7 +449,8 @@ final class SoundService {
                     ? Double(i) / Double(attackFrames)
                     : exp(-tone.decayRate * progress)
 
-                samples[idx] += rawOsc * env * tone.gain
+                let release = min(1, Double(durFrames - 1 - i) / Double(attackFrames))
+                samples[idx] += rawOsc * env * release * tone.gain
             }
         }
 

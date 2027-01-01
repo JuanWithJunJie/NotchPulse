@@ -245,7 +245,7 @@ struct NotchRootView: View {
 
     private var collapsedContent: some View {
         HStack(spacing: 0) {
-            PixelMascotView(state: earActivityState, size: 22)
+            PixelMascotView(state: earActivityState, size: 22, reaction: state.reaction(for: earActivityState))
                 .frame(width: 40)
 
             Spacer(minLength: state.hasHardwareNotch ? (state.hardwareNotchWidth + 8) : 44)
@@ -394,7 +394,7 @@ struct NotchRootView: View {
                         isExpanded: session.id == state.selectedSessionId,
                         hasPendingApproval: approvalIndex != nil
                     ) {
-                        if state.soundEnabled { SoundService.shared.playClick() }
+                        if state.soundEnabled { SoundService.shared.play(.click) }
                         if state.selectedSessionId == session.id {
                             state.selectedSessionId = ""
                         } else {
@@ -424,7 +424,7 @@ struct NotchRootView: View {
 
     private var emptyStateView: some View {
         VStack(spacing: 7) {
-            PixelMascotView(state: .idle, size: 30)
+            CompanionButton(size: 32)
             Text("暂无活跃会话")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundColor(.white.opacity(0.85))
