@@ -98,6 +98,54 @@ final class IntegrationStateTests: XCTestCase {
                                                     now: Date().addingTimeInterval(21_600)).first?.state, .completed)
     }
 
+    func testInactiveSessionsAreHiddenBeforeRankingAndCanBeShownAgain() {
+        let state = makeState()
+        XCTAssertFalse(state.showInactiveSessions)
+        var old = session("old", source: .deepseekHarness, age: 11 * 86_400)
+        old.state = .completed
+        state.updateDeepSeekSessions([old])
+        let terminals = (0..<4).map { session("tty-\($0)", source: .iTerm2, age: 86_401) }
+        state.updateITermSessions(terminals + [session("recent", source: .iTerm2)])
+        XCTAssertEqual(state.sessions.map(\.id), ["recent"])
+        state.showInactiveSessions = true
+        XCTAssertTrue(state.sessions.contains { $0.id == "old" })
+        state.selectedSessionId = "old"
+        state.sortSessionsByRecency = true
+        state.showInactiveSessions = false
+        XCTAssertNil(state.activeSession)
+        XCTAssertEqual(state.sessions.map(\.id), ["recent"])
+        old.updatedAt = Date()
+        state.updateDeepSeekSessions([old])
+        XCTAssertTrue(state.sessions.contains { $0.id == "old" })
+    }
+
+    func testWebhookExpiryWithoutWritesPreservesPendingApprovalAndHookData() {
+        let state = makeState()
+        let item = session("remote")
+        state.upsertWebhookSession(item)
+        state.upsertWebhookSession(session("pending"))
+        let request = PendingApproval(sessionId: "pending", title: "Test", detail: "Review")
+        state.enqueueApproval(request)
+        let boundary = item.updatedAt.addingTimeInterval(86_400)
+        state.pruneDeadWebhookSessions(liveness: .init(), now: boundary)
+        XCTAssertEqual(state.sessions.count, 2)
+        state.pruneDeadWebhookSessions(liveness: .init(), now: boundary.addingTimeInterval(1))
+        XCTAssertEqual(state.sessions.map(\.id), ["pending"])
+        XCTAssertNotNil(state.webhookSession(id: "remote"))
+        XCTAssertEqual(state.activeApproval, request)
+    }
+
+    func testExpiredClaudeHookCannotMaskNewLocalActivity() {
+        let state = makeState()
+        var hook = session("claude-a", source: .claudeCode, age: 86_401)
+        hook.state = .waitingApproval
+        state.upsertWebhookSession(hook)
+        XCTAssertNil(state.activePeekEvent)
+        XCTAssertEqual(state.waitingHumanCount, 0)
+        state.updateClaudeLocalSessions([session("cc-local-a", source: .claudeCode)])
+        XCTAssertEqual(state.sessions.map(\.id), ["cc-local-a"])
+    }
+
     func testBothSessionOrdersRemainAvailable() {
         let state = makeState()
         var waiting = session("older", age: 100)

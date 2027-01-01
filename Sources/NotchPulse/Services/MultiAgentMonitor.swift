@@ -30,6 +30,7 @@ final class MultiAgentMonitor {
     private var codexCache: [String: CachedFile] = [:]
     private var deepseekCache: [String: CachedFile] = [:]
     private var inferQuestions = false
+    private var showInactiveSessions = false
     private var iTermTimer: DispatchSourceTimer?
     private var lastInventory: (sources: Set<AgentSource>, time: Date, snapshot: AgentLivenessSnapshot)?
 
@@ -77,12 +78,14 @@ final class MultiAgentMonitor {
     private func tick() {
         let now = Date()
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let cutoff = now.addingTimeInterval(-24 * 3600)
+        let cutoff = AgentSession.activityCutoff(at: now)
         let enabled = DispatchQueue.main.sync {
             (deepSeek: state?.monitorDeepSeek == true, codex: state?.monitorCodexLocal == true,
-             claude: state?.monitorClaudeLocal == true, infer: state?.inferReplyQuestions == true)
+             claude: state?.monitorClaudeLocal == true, infer: state?.inferReplyQuestions == true,
+             showInactive: state?.showInactiveSessions == true)
         }
         inferQuestions = enabled.infer
+        showInactiveSessions = enabled.showInactive
         var sources: Set<AgentSource> = []
         if enabled.deepSeek { sources.insert(.deepseekHarness) }
         if enabled.codex { sources.insert(.codex) }
@@ -126,7 +129,7 @@ final class MultiAgentMonitor {
     func scanClaudeLocal(home: URL, now: Date, liveness: AgentLivenessSnapshot = .init()) -> [AgentSession] {
         let inspected = liveness.inspectedSources.contains(.claudeCode)
         let projectsDir = home.appendingPathComponent(".claude/projects", isDirectory: true)
-        let activeCutoff = now.addingTimeInterval(-24 * 3600)
+        let activeCutoff = AgentSession.activityCutoff(at: now)
 
         // Only treat Claude Desktop's built-in Claude Code sessions as open when Claude.app is actually running.
         let desktopMetaByCliId = !inspected || liveness.isClaudeDesktopRunning
@@ -166,7 +169,7 @@ final class MultiAgentMonitor {
                         (liveness.liveClaudeCliSessionIds.isEmpty || !liveness.isClaudeRegistryComplete) &&
                         (liveness.earliestClaudeCliStart.map { modDate >= $0.addingTimeInterval(-10) } ?? true)
                     guard !inspected || isRecent || isLiveCliByRegistry || isLiveDesktop || canFallbackCli else { continue }
-                    guard isLiveCliByRegistry || modDate >= activeCutoff else { continue }
+                    guard modDate >= activeCutoff || (showInactiveSessions && isLiveCliByRegistry) else { continue }
 
                     let key = file.path
                     let parsed: CachedFile
@@ -541,7 +544,7 @@ final class MultiAgentMonitor {
     // MARK: - 2. Codex (~/.codex/sessions/*.jsonl[.zst] + state_5.sqlite & thread_history_1.sqlite)
 
     func scanCodexLocal(home: URL, now: Date, liveness: AgentLivenessSnapshot = .init()) -> [AgentSession] {
-        let activeCutoff = now.addingTimeInterval(-24 * 3600)
+        let activeCutoff = AgentSession.activityCutoff(at: now)
         var byThreadId: [String: AgentSession] = [:]
 
         let index = scanCodexSQLite(home: home, now: now, activeCutoff: activeCutoff, liveness: liveness)
@@ -579,7 +582,7 @@ final class MultiAgentMonitor {
 
                     let fileThreadId = extractCodexThreadId(fromFilename: name)
                     let isLockedByFile = liveness.lockedCodexThreadIds.contains(fileThreadId)
-                    guard isLockedByFile || modDate >= activeCutoff else { continue }
+                    guard modDate >= activeCutoff || (showInactiveSessions && isLockedByFile) else { continue }
 
                     let key = file.path
                     let parsed: CachedFile
@@ -1211,7 +1214,7 @@ final class MultiAgentMonitor {
     }
 
     func scanDeepSeekHarness(home: URL, now: Date, liveness: AgentLivenessSnapshot = .init()) -> [AgentSession] {
-        let activeCutoff = now.addingTimeInterval(-24 * 3600)
+        let activeCutoff = AgentSession.activityCutoff(at: now)
         let archivedSessionIds = loadDshArchivedSessionIds(home: home)
         var bySessionId: [String: AgentSession] = [:]
         var seenV4SessionIds: Set<String> = []
@@ -1291,14 +1294,15 @@ final class MultiAgentMonitor {
                           liveness.isDeepSeekDesktopRunning || liveness.hasRunningDeepSeekCLI ||
                           now.timeIntervalSince(modDate) < 90 else { continue }
                 }
-                let isLocked = lock == true
-                guard isLocked || modDate >= activeCutoff else { continue }
+                // A writer lock proves the session is open, not that it has recent messages.
+                let includeInactive = showInactiveSessions && lock == true
 
                 let cacheFile = projCacheDir.appendingPathComponent("\(sessionId).json")
                 let cacheMod = (try? FileManager.default.attributesOfItem(atPath: cacheFile.path)[.modificationDate] as? Date) ?? .distantPast
                 // Cache key combines both files so we re-parse on any update,
                 // while actual session updatedAt uses v4 modDate / true lastMessageTime (never startup projcache touch!).
                 let cacheKeyMod = max(modDate, cacheMod)
+                guard cacheKeyMod >= activeCutoff || includeInactive else { continue }
                 let combinedSize = size &+ ((try? FileManager.default.attributesOfItem(atPath: cacheFile.path)[.size] as? UInt64) ?? 0)
                 let key = v4File.path
 
@@ -1328,7 +1332,7 @@ final class MultiAgentMonitor {
                 if live.jumpTargetApp == "iTerm2" {
                     live.jumpTTY = liveness.deepSeekCliTTY
                 }
-                guard isLocked || live.updatedAt >= activeCutoff else { continue }
+                guard live.updatedAt >= activeCutoff || includeInactive else { continue }
                 let age = now.timeIntervalSince(live.updatedAt)
                 if let wp = parsed.waitingPrompt, age < 6 * 3600 {
                     live.state = .waitingApproval
@@ -1879,7 +1883,6 @@ final class MultiAgentMonitor {
         var sessions: [AgentSession] = []
         let lines = raw.split(separator: "\n", omittingEmptySubsequences: true)
         for (idx, line) in lines.enumerated() {
-            if sessions.count == 4 { break }
             let parts = line.components(separatedBy: "|||")
             guard parts.count >= 4 else { continue }
             let tabName = parts.dropLast(3).joined(separator: "|||").trimmingCharacters(in: .whitespacesAndNewlines)

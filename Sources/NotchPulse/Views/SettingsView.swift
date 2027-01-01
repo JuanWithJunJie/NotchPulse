@@ -211,6 +211,13 @@ struct SettingsView: View {
             }
             Divider().background(Color.white.opacity(0.08))
 
+            Toggle("显示超过 24 小时未活跃的会话", isOn: $state.showInactiveSessions)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 11.5))
+                .foregroundColor(.white.opacity(0.86))
+                .help("仅显示仍被监听的会话。隐藏会话不会删除历史记录或影响额度统计。")
+
             Toggle("按最近更新排序", isOn: $state.sortSessionsByRecency)
                 .toggleStyle(.switch)
                 .controlSize(.small)

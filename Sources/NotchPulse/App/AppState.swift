@@ -12,6 +12,7 @@ private enum PrefKey {
     static let syncDeepSeekQuota = "np.syncDeepSeekQuota"
     static let inferReplyQuestions = "np.inferReplyQuestions"
     static let sortSessionsByRecency = "np.sortSessionsByRecency"
+    static let showInactiveSessions = "np.showInactiveSessions"
     static let monitorAntigravity = "np.monitorAntigravity"
     static let monitorAgyQuota = "np.monitorAgyQuota"
     static let monitorClaudeLocal = "np.monitorClaudeLocal"
@@ -69,6 +70,12 @@ final class AppState: ObservableObject {
     @Published var sortSessionsByRecency: Bool {
         didSet {
             defaults.set(sortSessionsByRecency, forKey: PrefKey.sortSessionsByRecency)
+            rebuildSessionList()
+        }
+    }
+    @Published var showInactiveSessions: Bool {
+        didSet {
+            defaults.set(showInactiveSessions, forKey: PrefKey.showInactiveSessions)
             rebuildSessionList()
         }
     }
@@ -248,6 +255,7 @@ final class AppState: ObservableObject {
         self.selectedQuotaProvider = savedProvider.flatMap { Self.quotaProviders.contains($0) ? $0 : nil } ?? .antigravity
         self.inferReplyQuestions = defaults.bool(forKey: PrefKey.inferReplyQuestions)
         self.sortSessionsByRecency = defaults.bool(forKey: PrefKey.sortSessionsByRecency)
+        self.showInactiveSessions = defaults.bool(forKey: PrefKey.showInactiveSessions)
         self.syncClaudeQuota = defaults.bool(forKey: PrefKey.syncClaudeQuota)
         self.syncCodexQuota = defaults.bool(forKey: PrefKey.syncCodexQuota)
         self.syncDeepSeekQuota = defaults.bool(forKey: PrefKey.syncDeepSeekQuota)
@@ -295,16 +303,28 @@ final class AppState: ObservableObject {
         return false
     }
 
-    private func hasClaudeHook(_ session: AgentSession) -> Bool {
+    private func visibilityCutoff(at now: Date) -> Date {
+        showInactiveSessions ? .distantPast : AgentSession.activityCutoff(at: now)
+    }
+
+    private func isVisibleHook(_ hook: AgentSession, since cutoff: Date) -> Bool {
+        hook.updatedAt >= cutoff || pendingApprovals.contains { $0.sessionId == hook.id }
+    }
+
+    private func hasClaudeHook(_ session: AgentSession, since cutoff: Date) -> Bool {
         guard session.id.hasPrefix("cc-local-") else { return false }
         let raw = String(session.id.dropFirst("cc-local-".count))
         if let closedAt = closedClaudeSessions[raw], session.updatedAt <= closedAt { return true }
-        return webhookSessions["claude-" + raw] != nil
+        guard let hook = webhookSessions["claude-" + raw] else { return false }
+        return isVisibleHook(hook, since: cutoff)
     }
 
-    func rebuildSessionList() {
+    func rebuildSessionList(now: Date = Date()) {
+        let cutoff = visibilityCutoff(at: now)
         var combined: [AgentSession] = []
         for var session in webhookSessions.values {
+            // Hide stale rows without dropping hook state or resolving real approval callbacks.
+            guard isVisibleHook(session, since: cutoff) else { continue }
             // Hooks own live state, but the matching local log may know the exact desktop or terminal.
             if monitorClaudeLocal, session.id.hasPrefix("claude-") {
                 let localID = "cc-local-" + session.id.dropFirst("claude-".count)
@@ -319,19 +339,19 @@ final class AppState: ObservableObject {
             combined.append(session)
         }
         if monitorAntigravity {
-            combined.append(contentsOf: liveAntigravitySessions)
+            combined.append(contentsOf: liveAntigravitySessions.filter { $0.updatedAt >= cutoff })
         }
         if monitorClaudeLocal {
-            combined.append(contentsOf: liveClaudeSessions.filter { !hasClaudeHook($0) })
+            combined.append(contentsOf: liveClaudeSessions.filter { $0.updatedAt >= cutoff && !hasClaudeHook($0, since: cutoff) })
         }
         if monitorCodexLocal {
-            combined.append(contentsOf: liveCodexSessions)
+            combined.append(contentsOf: liveCodexSessions.filter { $0.updatedAt >= cutoff })
         }
         if monitorDeepSeek {
-            combined.append(contentsOf: liveDeepSeekSessions)
+            combined.append(contentsOf: liveDeepSeekSessions.filter { $0.updatedAt >= cutoff })
         }
         if monitorITerm2 {
-            combined.append(contentsOf: liveITermSessions)
+            combined.append(contentsOf: liveITermSessions.lazy.filter { $0.updatedAt >= cutoff }.prefix(4))
         }
 
         if sortSessionsByRecency {
@@ -444,8 +464,10 @@ final class AppState: ObservableObject {
     func updateClaudeLocalSessions(_ newSessions: [AgentSession]) {
         guard monitorClaudeLocal else { return }
         liveClaudeSessions = newSessions
-        rebuildSessionList()
-        processTransitions(sourceKey: .claudeCode, updated: newSessions.filter { !hasClaudeHook($0) })
+        let now = Date()
+        rebuildSessionList(now: now)
+        let cutoff = visibilityCutoff(at: now)
+        processTransitions(sourceKey: .claudeCode, updated: newSessions.filter { !hasClaudeHook($0, since: cutoff) })
     }
 
     func updateCodexLocalSessions(_ newSessions: [AgentSession]) {
@@ -504,7 +526,7 @@ final class AppState: ObservableObject {
             }
         }
         rebuildSessionList()
-        guard notify else { return }
+        guard notify, isVisibleHook(session, since: visibilityCutoff(at: Date())) else { return }
         if session.state == .waitingApproval && previous?.state != .waitingApproval {
             notifySessionEvent(session: session, kind: .waitingApproval)
         } else if session.state == .completed && (previous?.state == .running || previous?.state == .waitingApproval) {
@@ -530,6 +552,11 @@ final class AppState: ObservableObject {
     }
 
     func pruneDeadWebhookSessions(liveness: AgentLivenessSnapshot, now: Date) {
+        // The inventory tick also runs when all file monitors are off.
+        let cutoff = visibilityCutoff(at: now)
+        if sessions.contains(where: { $0.updatedAt < cutoff }) {
+            rebuildSessionList(now: now)
+        }
         let pending = Set(pendingApprovals.map(\.sessionId))
         for (id, session) in webhookSessions {
             guard liveness.inspectedSources.contains(session.source) else { continue }

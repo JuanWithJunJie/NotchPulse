@@ -54,6 +54,8 @@ Running multiple AI coding sessions across **Antigravity**, **Claude Code**, **C
 
 ## Sessions and usage
 
+Sessions with more than 24 hours of inactivity are hidden by default. New messages or task updates bring them back. To include older sessions that are still monitored, turn on “显示超过 24 小时未活跃的会话” in Settings → General. Hiding sessions preserves history, pending approvals and usage totals.
+
 Settings → General lets you prioritize pending requests or sort by recent activity. Explicit questions and approvals are tracked by default. Optional detection of questions at the end of a reply can mark a local session as waiting. It never creates an actionable approval.
 
 Click the usage readout for per-provider details. The expanded header cycles through available account results every 3.5 seconds and pauses on hover, in settings or in the usage drawer. Missing windows show `--`. Settings → Sources has separate local and remote switches.
