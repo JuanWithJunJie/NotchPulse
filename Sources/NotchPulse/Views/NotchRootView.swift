@@ -48,23 +48,54 @@ struct MiniPulseWaveform: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if reduceMotion {
-            bars(false)
-        } else {
-            PhaseAnimator([false, true]) { phase in
-                bars(phase)
-            } animation: { _ in .easeInOut(duration: 0.55) }
+        PulseBars(color: color, animated: !reduceMotion)
+            .frame(width: 9.6, height: 11)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Let the compositor animate the bars without driving the drawer's layout.
+private struct PulseBars: NSViewRepresentable {
+    let color: Color
+    let animated: Bool
+    private static let heights = [(0.4, 0.8), (1.0, 0.45), (0.45, 0.9)]
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 9.6, height: 11))
+        view.wantsLayer = true
+        for index in Self.heights.indices {
+            let bar = CALayer()
+            bar.bounds = CGRect(x: 0, y: 0, width: 2, height: 11)
+            bar.position = CGPoint(x: 1 + CGFloat(index) * 3.8, y: 5.5)
+            bar.cornerRadius = 1
+            view.layer?.addSublayer(bar)
         }
+        return view
     }
 
-    private func bars(_ phase: Bool) -> some View {
-        HStack(spacing: 1.8) {
-            Capsule().scaleEffect(y: phase ? 0.8 : 0.4)
-            Capsule().scaleEffect(y: phase ? 0.45 : 1)
-            Capsule().scaleEffect(y: phase ? 0.9 : 0.45)
+    func updateNSView(_ view: NSView, context: Context) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let tint = NSColor(color).cgColor
+        for (bar, heights) in zip(view.layer?.sublayers ?? [], Self.heights) {
+            bar.backgroundColor = tint
+            bar.transform = CATransform3DMakeScale(1, heights.0, 1)
+            guard animated else {
+                bar.removeAnimation(forKey: "pulse")
+                continue
+            }
+            guard bar.animation(forKey: "pulse") == nil else { continue }
+            let motion = CABasicAnimation(keyPath: "transform.scale.y")
+            motion.fromValue = heights.0
+            motion.toValue = heights.1
+            motion.duration = 0.55
+            motion.autoreverses = true
+            motion.repeatCount = .infinity
+            motion.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            bar.add(motion, forKey: "pulse")
         }
-        .foregroundStyle(color)
-        .frame(width: 9.6, height: 11)
     }
 }
 
