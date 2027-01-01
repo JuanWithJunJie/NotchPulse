@@ -112,6 +112,48 @@ final class LivenessTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "fixture")
     }
 
+    func testDeepSeekLockAndCacheTouchDoNotCountAsActivity() throws {
+        let dir = ".dsh/sessions/project/old/"
+        let file = try write("", dir + "session.v4.jsonl.zstd", age: 86_400)
+        let lock = try write("", dir + "session.lock", age: 1)
+        let fd = Darwin.open(lock.path, O_RDWR | O_EXLOCK | O_NONBLOCK)
+        guard fd >= 0 else { return XCTFail("Could not lock the test session") }
+        defer { Darwin.close(fd) }
+        let cache = ".dsh/storages/session_projcache/sessions/old.json"
+        try write(#"{"record":{"rows":{"title":{"val":"Reopened"}}}}"#, cache, age: 0)
+        XCTAssertEqual(monitor.scanDeepSeekHarness(home: home, now: now).map(\.id), ["dsh-old"])
+        XCTAssertTrue(monitor.scanDeepSeekHarness(home: home, now: now.addingTimeInterval(1)).isEmpty)
+
+        // A real message in the projection can precede the next transcript flush.
+        try write(#"{"record":{"rows":{"timeContext":{"val":{"lastMessageTime":1800000000000}}}}}"#,
+                  cache, age: 0)
+        let resumed = monitor.scanDeepSeekHarness(home: home, now: now.addingTimeInterval(2))
+        XCTAssertEqual(resumed.first?.updatedAt, now)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testLiveClientDoesNotKeepStaleClaudeAndCodexLogsVisible() throws {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy/MM/dd"
+        let rollout = """
+        {"type":"session_meta","payload":{"id":"thread","originator":"codex-tui"}}
+        {"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"done"}}
+        """
+        try write(rollout, ".codex/sessions/\(formatter.string(from: now))/thread.jsonl", age: 86_401)
+        try write(#"{"type":"user","message":{"content":"old"}}"#,
+                  ".claude/projects/work/cli.jsonl", age: 86_401)
+        var live = AgentLivenessSnapshot()
+        live.inspectedSources = [.codex, .claudeCode]
+        live.liveClaudeCliSessionIds = ["cli"]
+        live.lockedCodexThreadIds = ["thread"]
+        let earlier = now.addingTimeInterval(-2)
+        XCTAssertEqual(monitor.scanCodexLocal(home: home, now: earlier, liveness: live).count, 1)
+        XCTAssertEqual(monitor.scanClaudeLocal(home: home, now: earlier, liveness: live).count, 1)
+        XCTAssertTrue(monitor.scanCodexLocal(home: home, now: now, liveness: live).isEmpty)
+        XCTAssertTrue(monitor.scanClaudeLocal(home: home, now: now, liveness: live).isEmpty)
+    }
+
     func testDeepSeekDoesNotResurrectClosedOrArchivedThreadsFromProjection() throws {
         let contents = #"{"record":{"rows":{"timeContext":{"val":{"lastMessageTime":1799999999000}}}}}"#
         for id in ["closed", "archived", "active"] {

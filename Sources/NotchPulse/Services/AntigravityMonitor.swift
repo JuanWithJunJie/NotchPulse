@@ -119,7 +119,7 @@ final class AntigravityMonitor {
 
         let cutoff7d = now.addingTimeInterval(-7 * 24 * 3600)
         let cutoff5h = now.addingTimeInterval(-5 * 3600)
-        let activeCutoff = now.addingTimeInterval(-24 * 3600)
+        let activeCutoff = AgentSession.activityCutoff(at: now)
 
         var scannedIds = Set<String>()
 

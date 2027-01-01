@@ -277,6 +277,11 @@ extension SessionActivityState {
 }
 
 extension AgentSession {
+    /// A rolling day of activity, independent of midnight and daylight saving changes.
+    static func activityCutoff(at now: Date) -> Date {
+        now.addingTimeInterval(-24 * 60 * 60)
+    }
+
     func precedes(_ other: AgentSession) -> Bool {
         if state.displayPriority != other.state.displayPriority {
             return state.displayPriority > other.state.displayPriority
