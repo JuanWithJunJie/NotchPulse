@@ -5,6 +5,25 @@ import AVFoundation
 final class SoftAgentTests: XCTestCase {
     private let states: [SessionActivityState] = [.running, .waitingApproval, .completed, .error, .idle]
 
+    func testOnlyLiveInteractionsUseFasterFrames() throws {
+        let start = Date(timeIntervalSinceReferenceDate: 48)
+        for state in states {
+            let base = SoftPose(source: .antigravity, activity: state)
+            for cue in [PixelCue.click, .heart, .star, .encore, .approval] {
+                let reaction = PixelReaction(cue, start: start)
+                func pose(_ offset: Double) -> SoftPose {
+                    base.at(start.addingTimeInterval(offset), phase: 17, reaction: reaction, reduced: false)
+                }
+                let expected = cue == .approval ? 0.05 : 1.0 / 30
+                XCTAssertEqual(try XCTUnwrap(pose(0.05).interval), expected, accuracy: 0.00001)
+                XCTAssertEqual(pose(1).interval, base.interval)
+                XCTAssertEqual(pose(1), base.at(start.addingTimeInterval(1), phase: 17, reaction: nil, reduced: false))
+            }
+        }
+        XCTAssertEqual(SoftPose(source: .codex, activity: .running).interval, 0.05)
+        XCTAssertNil(SoftPose(source: .claudeCode, activity: .running, cue: .heart).interval)
+    }
+
     func testAgentSilhouettesAndStateColorsAreDistinctAtBothSizes() throws {
         XCTAssertEqual(states.map(\.softColor), [0x69B7FF, 0xFFB85D, 0x6FDDA9, 0xFF8387, 0x98A4BA])
         for large in [false, true] {

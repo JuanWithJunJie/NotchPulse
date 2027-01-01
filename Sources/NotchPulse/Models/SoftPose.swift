@@ -31,9 +31,16 @@ struct SoftPose: Equatable {
     let activity: SessionActivityState
     var frame = 0
     var cue: PixelCue?
-    var accent = 0
+    var accent: Double = 0
 
+    /// A cue changes how often we paint, never the speed or phase of the ambient cycle.
     var interval: TimeInterval? {
+        guard let ambientInterval else { return nil }
+        guard let cue else { return ambientInterval }
+        return cue == .click || cue.isSurprise ? 1.0 / 30 : 0.05
+    }
+
+    private var ambientInterval: TimeInterval? {
         guard source != .claudeCode else { return nil }
         switch activity {
         case .running: return 0.05
@@ -44,7 +51,7 @@ struct SoftPose: Equatable {
     }
 
     func at(_ date: Date, phase: Int, reaction: PixelReaction?, reduced: Bool) -> Self {
-        guard let interval else { return self }
+        guard let interval = ambientInterval else { return self }
         var pose = self
         if !reduced {
             let tick = Int(date.timeIntervalSinceReferenceDate / interval)
@@ -56,7 +63,7 @@ struct SoftPose: Equatable {
         let length = delta < 0 ? reaction.cue.accent : (reaction.cue == .click ? 0.2 : 0.54)
         let strength = max(0, 1 - abs(delta) / length)
         pose.cue = reaction.cue
-        pose.accent = reduced ? 10 : Int((strength * 10).rounded())
+        pose.accent = reduced ? 10 : strength * 10
         return pose
     }
 }

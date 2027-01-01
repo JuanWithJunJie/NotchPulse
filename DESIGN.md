@@ -256,6 +256,10 @@ Inner components step down concentrically to maintain consistent optical thickne
 ### 2. Agent companions
 Default to the soft vector artwork in `SoftMascotView`. Keep a 20 pt row slot, a 22 pt collapsed slot, and a 66 pt preview. Codex has cat ears, DeepSeek has a whale tail, Antigravity has twin stars, iTerm2 has a terminal and Webhook has wings. Claude Code uses a static crab with separate surprise badges. Reuse the running, attention, completed, error and idle palette across sources. The collapsed companion follows the same priority session as its progress display.
 
+- Redraw only the sprite layer. Align wakeups across sessions while preserving each character's phase. Pause when the window is fully covered or the view is hidden. Resume at the current pose.
+- Running sprites target 20 fps. Clicks and surprises briefly target 30 fps without speeding up the underlying motion. Return to the current activity's cadence when the gesture ends.
+- Core Animation drives the three waveform bars. Reduce Motion holds the bars still and shows a single key pose for each reaction.
+
 #### Optional pixel mode
 The four characters share a 22×22 RGBA grid. Use nearest-neighbor sampling for the 20 pt session row, 22 pt notch, 32 pt empty state and enlarged Settings preview. The default is 饭团课长. The np.companion key stores a stable identifier independently of sound settings.
 
