@@ -1,5 +1,26 @@
 import Foundation
 
+/// The row colour identifies the source. Keep status symbols, eyes and props
+/// independent so that changing state never changes an agent's identity.
+struct CompanionPalette {
+    let body: UInt32
+    let light: UInt32
+    let shade: UInt32
+}
+
+extension AgentSource {
+    var companionPalette: CompanionPalette {
+        switch self {
+        case .codex: return .init(body: 0x3DD9A6, light: 0x9AF2CF, shade: 0x16866F)
+        case .antigravity: return .init(body: 0xB68AFF, light: 0xDCC0FF, shade: 0x7754C9)
+        case .claudeCode: return .init(body: 0xFF8762, light: 0xFFC1A0, shade: 0xC24E39)
+        case .deepseekHarness: return .init(body: 0x529FFF, light: 0xA0D8FF, shade: 0x325CCA)
+        case .iTerm2: return .init(body: 0xF7C34D, light: 0xFFE59C, shade: 0xB17C24)
+        case .webhook: return .init(body: 0xF277B9, light: 0xFFC0E2, shade: 0xBB4381)
+        }
+    }
+}
+
 /// One 22 pt tile at native menu-bar scale. Each word stores 0xRRGGBBAA.
 /// Drawing in whole cells keeps hands, signs and faces sharp at any display scale.
 struct CompanionArt {
@@ -16,6 +37,7 @@ struct CompanionArt {
     private var dx = 0
     private var dy = 0
 
+    private let palette: CompanionPalette?
     private let state: SessionActivityState
     private let frame: Int
     private var beat: Int { (frame / 2) % 2 }
@@ -30,7 +52,9 @@ struct CompanionArt {
         return done && step < 8 ? [0, 1, 3, 4, 4, 2, 1, 0][step] : 0
     }
 
-    init(_ companion: Companion, state: SessionActivityState, frame: Int, effect: PixelCue? = nil) {
+    init(_ companion: Companion, state: SessionActivityState, frame: Int, effect: PixelCue? = nil,
+         source: AgentSource? = nil) {
+        self.palette = source?.companionPalette
         self.state = state
         self.frame = max(0, frame) % 48
         switch companion {
@@ -130,8 +154,8 @@ struct CompanionArt {
         dx = sign ? -2 : 0
         dy = 1 - hop + (asleep ? 2 : working ? beat : 0)
         if !asleep {
-            box(7, 17, 2, 2, shadow)
-            box(13, 17, 2, 2, shadow)
+            box(7, 17, 2, 2, palette?.shade ?? shadow)
+            box(13, 17, 2, 2, palette?.shade ?? shadow)
         }
         pattern(2, 3, [
             ".......wwww.......", ".....wwwwwwww.....", "....wwwwwwwwww....",
@@ -139,8 +163,9 @@ struct CompanionArt {
             "..wwwwwwwwwwwwww..", ".wwwwwwwwwwwwwwww.", ".wwwwwwwwwwwwwwww.",
             "wwwwwwwwwwwwwwwwww", "wwwwwwwwwwwwwwwwww", "wwwwwgggwwgggwwwww",
             "swwwwgbbrrbbgwwwws", ".ssssgbbrrbbgssss.", ".....gggrrggg....."
-        ], ["w": failed ? 0xECAA67 : ivory, "s": failed ? 0xBF6D32 : shadow,
-            "g": 0x49505C, "b": 0x31313A, "r": 0xF75145])
+        ], ["w": failed ? (palette?.body ?? 0xECAA67) : (palette?.light ?? ivory),
+            "s": failed ? (palette?.shade ?? 0xBF6D32) : (palette?.body ?? shadow),
+            "g": 0x49505C, "b": 0x31313A, "r": palette?.body ?? 0xF75145])
         for x in [5, 14] { box(x, 12, 3, 1, peach) }
         if done {
             box(4, 8, 14, 1, ink)
@@ -200,9 +225,9 @@ struct CompanionArt {
 
         let cx = 10, cy = 12 - hop + (failed ? 3 : asleep ? 2 : working ? beat : 0)
         let rx = 6 + puff, ry = failed ? 3 : 5 + puff
-        let shell: UInt32 = 0xFFA047
+        let shell: UInt32 = palette?.body ?? 0xFFA047
         for x in [cx - rx - 1, cx + rx - 1] {
-            box(x, cy, 3, 3, 0xED742D)
+            box(x, cy, 3, 3, palette?.shade ?? 0xED742D)
             box(x, cy + beat, 3, 1, gold)
         }
         if !asleep && !failed {
@@ -217,10 +242,10 @@ struct CompanionArt {
         for j in -ry...ry {
             let t = Double(j) / (Double(ry) + 0.35)
             let half = Int((Double(rx) * sqrt(1 - t * t)).rounded())
-            box(cx - half, cy + j, 2 * half + 1, 1, j > 0 ? 0xFFE9A8 : shell)
+            box(cx - half, cy + j, 2 * half + 1, 1, j > 0 ? (palette?.light ?? 0xFFE9A8) : shell)
         }
-        for x in [cx - 3, cx + 2] { box(x, cy - ry + 2, 2, 1, 0xCD5A34) }
-        box(cx, cy - ry + 1, 2, 1, 0xCD5A34)
+        for x in [cx - 3, cx + 2] { box(x, cy - ry + 2, 2, 1, palette?.shade ?? 0xCD5A34) }
+        box(cx, cy - ry + 1, 2, 1, palette?.shade ?? 0xCD5A34)
         let distance = puff >= 2 ? 5 : 3
         eyes(cx - distance, cy - 1, 2 * distance, wide: puff > 1)
         for x in [cx - distance - 1, cx + distance] { box(x, cy + 2, 2, 1, 0xFA7D61) }
@@ -242,7 +267,9 @@ struct CompanionArt {
     }
 
     private mutating func drawOctopus() {
-        let face: UInt32 = 0xFF7462, shade: UInt32 = 0xCC414B, light: UInt32 = 0xFFA17B
+        let face: UInt32 = palette?.body ?? 0xFF7462
+        let shade: UInt32 = palette?.shade ?? 0xCC414B
+        let light: UInt32 = palette?.light ?? 0xFFA17B
         dy = (asleep ? 3 : working ? beat : 0) - hop
         pattern(4, 3, [
             "....ffffff....", "..ffllffffff..", ".ffllffffffff.", ".ffffffffffff.",
@@ -304,7 +331,8 @@ struct CompanionArt {
             ".wwwwwwwwwwww.", ".wwwwwwwwwwww.", ".wwwwwwwwwwww.", ".wwwwwwwwwwww.",
             "..wwwwwwwwww..", "...wwwwwwww...", "...swwwwwws...", "....sswwss....",
             ".....ssss.....", "......ww......"
-        ], ["w": 0xF4F3CE, "s": 0xB8D9B3, "g": 0x83DB71, "G": 0x399968])
+        ], ["w": palette?.light ?? 0xF4F3CE, "s": palette?.body ?? 0xB8D9B3,
+            "g": palette?.body ?? 0x83DB71, "G": palette?.shade ?? 0x399968])
         eyes(8, 9, 5)
         box(10, 12, 2, 1, ink)
         box(6, 11, 2, 1, peach)
@@ -322,8 +350,9 @@ struct CompanionArt {
             let y = 17 + leg + direction * kick
             let edge = direction == 1 ? x - 1 : x
             box(x, 16, 2, leg + 2, ivory)
-            box(x, y, 2, 2, red)
-            box(edge, y + 1, 3, 1, red)
+            // The shoes remain visible even when this pose is tucked into the notch.
+            box(x, y, 2, 2, palette?.body ?? red)
+            box(edge, y + 1, 3, 1, palette?.body ?? red)
             box(edge, y + 2, 3, 1, ivory)
         }
         dx = 0

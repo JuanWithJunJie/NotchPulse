@@ -253,16 +253,20 @@ Inner components step down concentrically to maintain consistent optical thickne
 - **Center Dead-Zone**: Blank `hardwareNotchWidth + 24pt` physical cutout guard.
 - **Right Wing**: Four `24×22pt` icon buttons spaced at `4pt`: Sound (`speaker.wave.2.fill`), Pin (`pin`), Settings (`gearshape.fill`), and Collapse (`chevron.up`).
 
-### 2. Pixel Companion (`PixelMascotView`)
+### 2. Agent companions
+Default to the soft vector artwork in `SoftMascotView`. Keep a 20 pt row slot, a 22 pt collapsed slot, and a 66 pt preview. Codex has cat ears, DeepSeek has a whale tail, Antigravity has twin stars, iTerm2 has a terminal and Webhook has wings. Claude Code uses a static crab with separate surprise badges. Reuse the running, attention, completed, error and idle palette across sources. The collapsed companion follows the same priority session as its progress display.
+
+#### Optional pixel mode
 The four characters share a 22×22 RGBA grid. Use nearest-neighbor sampling for the 20 pt session row, 22 pt notch, 32 pt empty state and enlarged Settings preview. The default is 饭团课长. The np.companion key stores a stable identifier independently of sound settings.
 
-- The rice ball raises a sign, the puffer inflates, the octopus types and the radish kicks its feet when stuck. Demo all five states in 设置 → 像素伙伴 without sending test events. The live octopus types faster for five or more running sessions.
-- Approval and completion accents occur at 200 and 240 ms. Only hovered or expanded rows loop. Reduce Motion shows a key pose. The first scan is silent. A new failure can appear for eight seconds without opening the drawer. Requests and running work take priority.
+- In pixel mode, source colours identify the agent. Keep the original character colours in the collapsed notch and settings.
+- The rice ball raises a sign, the puffer inflates, the octopus types and the radish kicks its feet when stuck. Demo all five states in 设置 → 伙伴. The live octopus types faster for five or more running sessions.
+- Approval and completion accents occur at 200 and 240 ms. Visible session rows animate automatically with a stable phase per session. Completed and idle rows breathe by one point without replaying celebrations. Reduce Motion shows a key pose. The first scan is silent. A new failure can appear for eight seconds without opening the drawer. Requests and running work take priority.
 - 琉璃 and 街机 synthesize a short character-specific accent. The other themes keep their system cues for ordinary interactions. Animation ticks never play audio.
 - Clicking the companion in Settings or the empty list cycles through a heart, a star and a character-specific surprise. Keep session and approval controls free of hidden gestures.
 
 ### 3. Session Accordion Row (`SessionAccordionRowView`)
-- Keep the 20pt companion, title, and trailing columns in the same positions across hover and selection. Animate running rows on hover and selection. Brief event reactions belong to the originating session.
+- Keep the 20 pt companion, title and trailing columns in the same positions across hover and selection. Visible rows animate independently of hover. Brief event reactions belong to the originating session.
 - Reserve 26pt for the jump shortcut and 148pt for the native icon, provider name, recency, and chevron. Progress, secondary labels, and alerts precede the shortcut. The jump button and disclosure button have separate hit targets.
 - A title takes one line at rest and up to two on expansion. Expand a prompt-derived title in place. Preserve distinct prompts even when the first words match.
 - Put details 38pt from the leading edge. Show a question once with a single `去处理` button. Hide the redundant jump button and action when the question or approval provides them.

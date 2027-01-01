@@ -97,10 +97,16 @@ struct SessionAccordionRowView: View {
             HStack(spacing: 0) {
                 let calm = !needsHumanAction && session.state == .completed && !session.isFreshlyCompleted
                 let activity = needsHumanAction ? SessionActivityState.waitingApproval : session.state
-                PixelMascotView(
-                    state: activity, size: 20, calm: calm, animated: isExpanded || isHovering,
-                    reaction: activity == .running ? tap : state.reaction(for: activity, sessionID: session.id)
-                )
+                let reaction = activity == .running ? tap : state.reaction(for: activity, sessionID: session.id)
+                Group {
+                    if state.softAgents {
+                        SoftMascotView(source: session.source, activity: activity, size: 20,
+                                       sessionID: session.id, reaction: reaction)
+                    } else {
+                        PixelMascotView(state: activity, size: 20, calm: calm, reaction: reaction,
+                                        sessionMotion: SessionCompanionMotion(sessionID: session.id, source: session.source))
+                    }
+                }
                 .opacity(calm && !isExpanded && !isHovering ? 0.74 : 1)
                 .accessibilityHidden(true)
                 .padding(.trailing, 8)
@@ -257,7 +263,7 @@ struct SessionAccordionRowView: View {
     }
 
     private func jump() {
-        if state.soundEnabled { SoundService.shared.play(.click) }
+        state.play(.click, source: session.source)
         state.jumpToSession(session)
     }
 }

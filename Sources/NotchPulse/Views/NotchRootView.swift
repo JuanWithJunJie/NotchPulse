@@ -94,19 +94,7 @@ struct NotchRootView: View {
     var onTapCollapsed: () -> Void
     var onApprovalVisibilityChanged: (PendingApproval, Bool) -> Void
 
-    /// The right-side progress counter follows the first running session.
-    private var primarySessionForEar: AgentSession? {
-        if let waiting = state.sessions.first(where: { $0.state == .waitingApproval }) {
-            return waiting
-        }
-        if let running = state.sessions.first(where: { $0.state == .running }) {
-            return running
-        }
-        if state.hasRecentlyCompleted, let done = state.sessions.first(where: { $0.state == .completed }) {
-            return done
-        }
-        return state.activeSession ?? state.sessions.first
-    }
+    private var primarySessionForEar: AgentSession? { state.islandSession }
 
     private var earActivityState: SessionActivityState { state.islandActivity }
 
@@ -236,8 +224,17 @@ struct NotchRootView: View {
 
     private var collapsedContent: some View {
         HStack(spacing: 0) {
-            PixelMascotView(state: earActivityState, size: 22, reaction: state.reaction(for: earActivityState))
-                .frame(width: 40)
+            Group {
+                if state.softAgents {
+                    let session = primarySessionForEar
+                    SoftMascotView(source: session?.source ?? .codex, activity: earActivityState, size: 22,
+                                   sessionID: session?.id ?? "",
+                                   reaction: state.reaction(for: earActivityState, sessionID: session?.id))
+                } else {
+                    PixelMascotView(state: earActivityState, size: 22, reaction: state.reaction(for: earActivityState))
+                }
+            }
+            .frame(width: 40)
 
             Spacer(minLength: state.hasHardwareNotch ? (state.hardwareNotchWidth + 8) : 44)
 
@@ -389,7 +386,7 @@ struct NotchRootView: View {
                         isExpanded: session.id == state.selectedSessionId,
                         hasPendingApproval: approvalIndex != nil
                     ) {
-                        if state.soundEnabled { SoundService.shared.play(.click) }
+                        state.play(.click, source: session.source)
                         if state.selectedSessionId == session.id {
                             state.selectedSessionId = ""
                         } else {

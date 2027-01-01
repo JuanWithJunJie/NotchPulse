@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 
 private enum PrefKey {
+    static let softAgents = "np.softAgents"
     static let companion = "np.companion"
     static let soundEnabled = "np.soundEnabled"
     static let alertsOnly = "np.alertsOnly"
@@ -45,6 +46,9 @@ final class AppState: ObservableObject {
     @Published var autoCollapseInterval: DateInterval?
 
     // Persisted Preferences
+    @Published var softAgents: Bool {
+        didSet { defaults.set(softAgents, forKey: PrefKey.softAgents) }
+    }
     @Published var companion: Companion {
         didSet {
             defaults.set(companion.rawValue, forKey: PrefKey.companion)
@@ -213,6 +217,24 @@ final class AppState: ObservableObject {
         return hasRecentlyCompleted ? .completed : .idle
     }
 
+    /// Keep the collapsed companion and its progress counter on the same session.
+    var islandSession: AgentSession? {
+        let activity = islandActivity
+        if activity == .waitingApproval, let pending = activeApproval,
+           let session = sessions.first(where: { $0.id == pending.sessionId }) { return session }
+        let event = activity == .error ? recentFailure : lastReaction
+        if event?.cue.activity == activity,
+           let match = sessions.first(where: { $0.id == event?.sessionID && $0.state == activity }) {
+            return match
+        }
+        return sessions.first { $0.state == activity } ?? activeSession ?? sessions.first
+    }
+
+    func play(_ cue: PixelCue, source: AgentSource, preview: Bool = false) {
+        guard soundEnabled else { return }
+        SoundService.shared.play(cue, preview: preview, agent: softAgents ? source : nil)
+    }
+
     // A new failure gets a short reaction without opening the drawer or changing selection.
     // A stale scan, a repeated error or a simultaneous approval must not trigger it.
     private func showFailure(_ session: AgentSession) {
@@ -220,17 +242,17 @@ final class AppState: ObservableObject {
         let failure = PixelReaction(.failure, sessionID: session.id)
         recentFailure = failure
         lastReaction = failure
-        if soundEnabled { SoundService.shared.play(.failure) }
+        play(.failure, source: session.source)
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
             if self?.recentFailure == failure { self?.recentFailure = nil }
         }
     }
 
-    private func signal(_ cue: PixelCue, sessionID: String) {
+    private func signal(_ cue: PixelCue, sessionID: String, source: AgentSource) {
         // A simultaneous completion must not cut a visible request's wave short.
         if cue == .taskCompleted, waitingHumanCount > 0, reaction(for: .waitingApproval) != nil { return }
         lastReaction = PixelReaction(cue, sessionID: sessionID)
-        if soundEnabled { SoundService.shared.play(cue) }
+        play(cue, source: source)
     }
 
     func reaction(for activity: SessionActivityState, sessionID: String? = nil) -> PixelReaction? {
@@ -278,6 +300,7 @@ final class AppState: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         defaults.register(defaults: [
+            PrefKey.softAgents: true,
             PrefKey.soundEnabled: true,
             PrefKey.alertsOnly: false,
             PrefKey.soundVolume: 0.82,
@@ -297,6 +320,7 @@ final class AppState: ObservableObject {
 
         let savedCompanion = defaults.string(forKey: PrefKey.companion).flatMap(Companion.init(rawValue:))
         let initialCompanion = savedCompanion ?? .onigiri
+        self.softAgents = defaults.bool(forKey: PrefKey.softAgents)
         self.companion = initialCompanion
         SoundService.shared.companion = initialCompanion
         self.soundEnabled = defaults.bool(forKey: PrefKey.soundEnabled)
@@ -475,7 +499,7 @@ final class AppState: ObservableObject {
         } else if let failure {
             showFailure(failure)
         } else if stepDone && soundEnabled {
-            SoundService.shared.play(.stepDone)
+            play(.stepDone, source: sourceKey)
         }
     }
 
@@ -488,7 +512,7 @@ final class AppState: ObservableObject {
         lastTransitionLog = "\(kind.rawValue)@\(session.title.prefix(20))[\(session.eventToken ?? "-")]"
 
         if kind == .waitingApproval {
-            signal(.approval, sessionID: session.id)
+            signal(.approval, sessionID: session.id, source: session.source)
             let hint = session.pendingHumanPrompt ?? "需要你的确认或回复"
             triggerAutoExpand(
                 icon: "exclamationmark.bubble.fill",
@@ -505,7 +529,7 @@ final class AppState: ObservableObject {
                     self.recentlyCompletedUntil = nil
                 }
             }
-            signal(.taskCompleted, sessionID: session.id)
+            signal(.taskCompleted, sessionID: session.id, source: session.source)
             if Self.quotaProviders.contains(session.source) {
                 onRequestQuotaDebouncedRefresh?()
             }
@@ -785,7 +809,8 @@ final class AppState: ObservableObject {
         }
         approvalResolvers[approval.id] = onResolve
         updateApprovalSession(approval.sessionId)
-        signal(.approval, sessionID: approval.sessionId)
+        signal(.approval, sessionID: approval.sessionId,
+               source: sessions.first { $0.id == approval.sessionId }?.source ?? .webhook)
         triggerAutoExpand(
             icon: "checkmark.shield.fill",
             message: "待你审批 · \(approval.title)",
@@ -847,13 +872,8 @@ final class AppState: ObservableObject {
         removeApproval(id: id, decision: decision)
         updateApprovalSession(approval.sessionId, decision: decision)
         guard !silent else { return }
-        if soundEnabled {
-            if decision == .allow {
-                SoundService.shared.play(.allow)
-            } else {
-                SoundService.shared.play(.deny)
-            }
-        }
+        play(decision == .allow ? .allow : .deny,
+             source: sessions.first { $0.id == approval.sessionId }?.source ?? .webhook)
         showToast(decision == .allow ? "已允许：\(approval.title)" : "已拒绝：\(approval.title)")
     }
 

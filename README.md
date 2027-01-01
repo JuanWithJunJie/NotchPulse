@@ -6,7 +6,7 @@
 
 [简体中文](README.zh-CN.md) · **[Get for macOS](https://github.com/JuanWithJunJie/NotchPulse/releases/latest)** · [Hooks](#claude-code-synchronous-approval-hooks) · [API](#local-http-api)
 
-**NotchPulse** shows which coding session needs you without pulling you out of your editor. A pixel companion sits beside the MacBook camera. On an external display, it moves to the top center.
+**NotchPulse** shows which coding session needs you without pulling you out of your editor. A companion sits beside the MacBook camera and follows the priority session. On an external display, it moves to the top center.
 
 When a task finishes or an agent asks a question, the panel opens for **10 seconds**. Your current app keeps keyboard focus. Press **⌥ Space** to bring the panel back.
 
@@ -34,9 +34,10 @@ Look for **Unit tests** in the panel. To clear that row, send the same ID with `
 ## Highlights
 
 - **Find the right window.** Select a session to return to its app or iTerm2 pane. Pin the panel to follow a running task. Completed checklists collapse automatically.
-- **Choose a companion.** In **Settings → 像素伙伴**, try 饭团课长, 气鼓河豚, 八爪码农 or 暴走萝卜. Each has poses for running, waiting, completed, error and idle. Reduce Motion keeps the key pose.
+- **Recognize the agent.** Codex has a cat helmet, DeepSeek a whale, Antigravity twin stars, Claude Code a static crab, iTerm2 a pocket terminal and Webhook a winged envelope. Blue means running, amber needs attention, green marks completion, red signals an error and grey means idle.
+- **Preview all five states** in **Settings → 伙伴**. Reduce Motion stops ambient animation. Turn off 按 Agent 显示软糖精灵 to restore your saved pixel companion. 饭团课长, 气鼓河豚, 八爪码农 and 暴走萝卜 remain available.
 - **Choose what makes a sound.** 琉璃 is the default. Try 街机, 灵动, 竹韵 or 微触, enable 仅重要提醒 for completions and requests, or mute audio and keep the visual cues.
-- **Find the easter eggs.** Click the character three times in the preview or empty list. Watch for a heart, a star and a move unique to each companion.
+- **Find the easter eggs.** Click the character three times in the preview or empty list for a heart, a star and a character-specific surprise. The static crab uses separate badges. 琉璃 and 街机 pair each character with a distinct sound. Ambient motion stays silent.
 
 The app uses SwiftUI and AppKit, with no external Swift packages.
 
