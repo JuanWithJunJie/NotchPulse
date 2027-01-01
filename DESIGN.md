@@ -75,7 +75,7 @@ components:
     description: "Conditional progress well shown strictly when unfinished steps exist, prioritizing active and pending items above completed ones."
     variants: ["in-progress-compact", "expanded-all"]
   usage-detail:
-    description: "Inline official Antigravity quota dashboard with circular progress rings for 5h and 7d windows across Gemini and Claude/GPT model pools."
+    description: "Inline provider switcher with labeled subscription limits, account balances, custom percentages and local token totals."
     variants: ["remaining-percent", "used-percent"]
 ---
 
@@ -99,7 +99,7 @@ NotchPulse serves engineers, designers, and power users running parallel AI agen
 
 ### Brand Mark & App Icon System
 All canonical brand assets live under [`brand/`](./brand/):
-- **macOS App Icon (`brand/AppIcon.icns`, `brand/AppIcon_1024.png`, `brand/AppIcon_fullbleed_1024.png`)**: Follows the macOS Big Sur–Sequoia squircle grid (`824×824` artwork centered on a `1024×1024` canvas, `22.37%` continuous corner radius, crisp porcelain edge definition, and natural Dock drop shadow). Visual motif (**P1 · Apple Hardware Companion**): luminous Apple porcelain-silver squircle (`#F6F7F9` → `#E5E8EF`) with an unbroken silhouette (never notched or clipped at the top edge), housing an optically centered **~80% optical-fill** sculptural matte-obsidian rounded-block pixel companion (`#14161B`) with pure-white vertical pill eyes (`#FFFFFF`) and a single refined emerald live-status dot (`#10A37F`) at upper-right. Engineered for immediate optical parity alongside VS Code, Antigravity, and Claude in Launchpad and Dock — zero neon blur, zero text inside the icon.
+- **macOS App Icon (`brand/AppIcon.icns`, `brand/AppIcon_1024.png`)**: Follows the macOS Big Sur–Sequoia squircle grid (`824×824` artwork centered on a `1024×1024` canvas, `22.37%` continuous corner radius, crisp porcelain edge definition, and natural Dock drop shadow). Visual motif (**P1 · Apple Hardware Companion**): luminous Apple porcelain-silver squircle (`#F6F7F9` → `#E5E8EF`) with an unbroken silhouette (never notched or clipped at the top edge), housing an optically centered **~80% optical-fill** sculptural matte-obsidian rounded-block pixel companion (`#14161B`) with pure-white vertical pill eyes (`#FFFFFF`) and a single refined emerald live-status dot (`#10A37F`) at upper-right. Engineered for immediate optical parity alongside VS Code, Antigravity, and Claude in Launchpad and Dock — zero neon blur, zero text inside the icon.
 - **Standalone Mark (`brand/notchpulse-mark.svg`)**: Pure vector rendition of the porcelain squircle + matte-obsidian pixel companion + emerald live dot for documentation, web badges, and README headers.
 - **Horizontal Product Logo (`brand/notchpulse-logo.svg`, `brand/notchpulse-logo-dark.svg`)**: P1 app mark paired with **Notch** (`#14161B` light / `#F5F7FA` dark, Bold) + **Pulse** (`#10A37F` light / `#3DDB8F` dark, Bold) and uppercase micro-caption `MACBOOK NOTCH AI COMPANION` (letter-spacing `2.8px`).
 
@@ -195,7 +195,7 @@ NotchPulse queries `NSScreen.safeAreaInsets` and `auxiliaryTopLeftArea` / `auxil
   - Total width: `max(560pt, hardwareNotchWidth + 368pt)` (`560pt` on 14" MBP; `520pt` on external displays)
   - Total height: **100% intrinsic SwiftUI layout** — never hardcoded or manually clipped. `GeometryReader` reports the rendered bounding box back to `NotchWindowController` only for hit-testing and panel bounds.
   - Horizontal outer inset: `14pt` top-flare padding + `12pt` card gutter (`26pt` visual margin from flare edge).
-  - Session row stack spacing: `4.5pt–5pt`, capped at `8` visible recent sessions.
+  - Session row stack spacing: `4.5pt–5pt`, up to `8` visible sessions. Keep the selected event in the slice. Scroll long content below the active approval banner.
 
 ### Layout Rules
 - **The Physical Dead-Zone Rule.** The top bar inside the expanded drawer MUST split into `[Left Wing | Dead-Zone | Right Wing]` with `deadZoneWidth = hardwareNotchWidth + 24pt` (`209pt` on 14" MBP) and `barHeight = max(32pt, hardwareNotchHeight)`. Zero interactive buttons, icons, or text may ever cross the camera exclusion zone.
@@ -250,7 +250,7 @@ Inner components step down concentrically to maintain consistent optical thickne
 ## Components
 
 ### 1. Split Top Bar (`TopBarView`)
-- **Left Wing**: Clickable provider icon (`14pt`) + `5h XX% · 7d XX%` readout. Clicking toggles `UsageDetailView` inline and triggers an immediate `agy usage --json` refresh.
+- **Left Wing**: Clickable provider icon (`14pt`) + `5h XX% · 7d XX%` readout. Clicking opens `UsageDetailView` at the displayed provider. Cycle available account results every 3.5 seconds while expanded. Pause on hover, in settings and while viewing a provider. Use percentage rings only for known limits and show balances in their original currency. Missing percentages show `--`. Local counts and custom pushes retain their source labels.
 - **Center Dead-Zone**: Blank `hardwareNotchWidth + 24pt` physical cutout guard.
 - **Right Wing**: Four `24×22pt` icon buttons spaced at `4pt`: Sound (`speaker.wave.2.fill`), Pin (`pin`), Settings (`gearshape.fill`), and Collapse (`chevron.up`).
 
@@ -281,7 +281,9 @@ An 11×9 rounded-pixel matrix rendered in SwiftUI `Canvas` with `0.24s` frame ca
 
 ### 5. Attention & Approval Cards (`waitingHumanCard` & `ApprovalBannerView`)
 - Triggered strictly by authentic user-input signals (`ask_question`, `RequestFeedback: true`, `WAITING_FOR_USER`, trailing question mark, Claude `PermissionRequest` / `AskUserQuestion`, Codex input/approval). Never fires on auto-approved Turbo shell commands.
-- Blocking approvals support zero-mouse resolution (`↵` Allow, `⎋` Deny, `←/→` paginate queue) and syntax-tint shell commands inside a recessed mono pill.
+- Show one current approval above the scrolling list. Preserve the active request when others arrive. Show the session, tool and full operation, with a scroll affordance for long commands.
+- Hover and automatic peeks preserve focus. Use ⌥Space to focus the panel. Only the visible current approval accepts unmodified, non-repeating `↵` (Allow), `⎋` (Deny) or `←/→` (paginate). Suspend these bindings in settings and quota details.
+- The 10-second peek timer controls visibility. A synchronous request has a separate 120-second decision deadline.
 
 ---
 

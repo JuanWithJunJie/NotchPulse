@@ -12,6 +12,8 @@ final class HotKeyService {
 
     private init() {}
 
+    var isRegistered: Bool { hotKeyRef != nil }
+
     func registerOptionSpace(onTrigger: @escaping () -> Void) {
         unregister()
         self.callback = onTrigger
@@ -28,18 +30,21 @@ final class HotKeyService {
             return noErr
         }
 
-        InstallEventHandler(
+        guard InstallEventHandler(
             GetApplicationEventTarget(),
             handler,
             1,
             &eventType,
             nil,
             &eventHandlerRef
-        )
+        ) == noErr else {
+            unregister()
+            return
+        }
 
         let hotKeyID = EventHotKeyID(signature: OSType(0x4E504C53), id: 1) // "NPLS"
         // KeyCode 49 = Space, optionKey = ⌥
-        RegisterEventHotKey(
+        let result = RegisterEventHotKey(
             UInt32(kVK_Space),
             UInt32(optionKey),
             hotKeyID,
@@ -47,9 +52,11 @@ final class HotKeyService {
             0,
             &hotKeyRef
         )
+        if result != noErr { unregister() }
     }
 
     func unregister() {
+        callback = nil
         if let ref = hotKeyRef {
             UnregisterEventHotKey(ref)
             hotKeyRef = nil

@@ -19,16 +19,16 @@ final class SoundService {
 
     private let sampleRate: Double = 44_100
     private let playQueue = DispatchQueue(label: "com.notchpulse.sound-player", qos: .userInteractive)
-    private var activeNSSounds: [NSSound] = []
-    private var retroCacheFiles: [String: String] = [:]
+    // Access the process on playQueue only. A serial dispatch queue alone does
+    // not serialize afplay, because Process.run returns as soon as it starts.
+    private var currentPlayer: (process: Process, tag: String)?
+    private var fallbackSound: NSSound?
 
     var volume: Float = 0.82
     var theme: SoundTheme = .retroArcade
     private(set) var lastPlayedDescription: String = "none"
 
-    private init() {
-        prepareRetroChiptuneFiles()
-    }
+    private init() {}
 
     // MARK: - Public Sound Triggers
 
@@ -212,12 +212,7 @@ final class SoundService {
     // MARK: - Native afplay Audio Playback
 
     private func playRetro(key: String, scale: Float) {
-        guard let path = retroCacheFiles[key], FileManager.default.fileExists(atPath: path) else {
-            prepareRetroChiptuneFiles()
-            guard let retry = retroCacheFiles[key] else { return }
-            playFile(path: retry, scale: scale, tag: "retro-\(key)")
-            return
-        }
+        guard let path = retroFile(for: key) else { return }
         playFile(path: path, scale: scale, tag: "retro-\(key)")
     }
 
@@ -228,12 +223,26 @@ final class SoundService {
         playFile(path: matchedPath, scale: scale, tag: tag)
     }
 
+    static func priority(for tag: String) -> Int {
+        switch tag {
+        case "approval", "retro-questionBlock": return 3
+        case "taskCompleted", "retro-stageClear", "allow", "retro-powerUp", "deny", "retro-bump": return 2
+        case "stepDone", "retro-coin": return 1
+        default: return 0
+        }
+    }
+
     private func playFile(path: String, scale: Float, tag: String) {
         let gain = max(0.10, min(1.0, self.volume * scale))
         let fileName = URL(fileURLWithPath: path).lastPathComponent
-        self.lastPlayedDescription = "\(tag):\(fileName)@\(String(format: "%.2f", gain))"
+        let description = "\(tag):\(fileName)@\(String(format: "%.2f", gain))"
 
         playQueue.async { [weak self] in
+            guard let self else { return }
+            if let current = self.currentPlayer, current.process.isRunning {
+                guard Self.priority(for: tag) > Self.priority(for: current.tag) else { return }
+                current.process.terminate()
+            }
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
             proc.arguments = ["-v", String(format: "%.2f", gain), path]
@@ -241,14 +250,16 @@ final class SoundService {
             proc.standardError = FileHandle.nullDevice
             do {
                 try proc.run()
+                self.currentPlayer = (proc, tag)
+                DispatchQueue.main.async { self.lastPlayedDescription = description }
             } catch {
                 DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.activeNSSounds.removeAll { !$0.isPlaying }
-                    if let s = NSSound(contentsOfFile: path, byReference: true) {
-                        s.volume = gain
-                        s.play()
-                        self.activeNSSounds.append(s)
+                    guard self.fallbackSound?.isPlaying != true,
+                          let sound = NSSound(contentsOfFile: path, byReference: true) else { return }
+                    sound.volume = gain
+                    if sound.play() {
+                        self.fallbackSound = sound
+                        self.lastPlayedDescription = description
                     }
                 }
             }
@@ -292,10 +303,11 @@ final class SoundService {
         }
     }
 
-    private func prepareRetroChiptuneFiles() {
-        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("NotchPulse/sfx-v2", isDirectory: true)
-        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+    private func retroFile(for key: String) -> String? {
+        guard let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let cacheDir = cache.appendingPathComponent("NotchPulse/sfx-v2", isDirectory: true)
+        let fileURL = cacheDir.appendingPathComponent("\(key).wav")
+        if FileManager.default.isReadableFile(atPath: fileURL.path) { return fileURL.path }
 
         let clips: [String: [ChipTone]] = [
             // Pop-out jump sweep
@@ -352,11 +364,13 @@ final class SoundService {
             ]
         ]
 
-        for (key, tones) in clips {
-            let fileURL = cacheDir.appendingPathComponent("\(key).wav")
-            let wav = renderChipWav(tones)
-            try? wav.write(to: fileURL, options: .atomic)
-            retroCacheFiles[key] = fileURL.path
+        guard let tones = clips[key] else { return nil }
+        do {
+            try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+            try renderChipWav(tones).write(to: fileURL, options: .atomic)
+            return fileURL.path
+        } catch {
+            return nil
         }
     }
 

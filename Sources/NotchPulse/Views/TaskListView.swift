@@ -4,6 +4,7 @@ struct TaskListView: View {
     @EnvironmentObject var state: AppState
     let session: AgentSession
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse: Bool = false
 
     private let maxCollapsedCount = 4
@@ -91,6 +92,7 @@ struct TaskListView: View {
                 )
         )
         .onAppear {
+            guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
                 pulse = true
             }
@@ -103,7 +105,7 @@ struct TaskListView: View {
         case .inProgress:
             ZStack {
                 Circle()
-                    .fill(Color(red: 0.30, green: 0.58, blue: 1.0).opacity(pulse ? 0.35 : 0.12))
+                    .fill(Color(red: 0.30, green: 0.58, blue: 1.0).opacity(pulse && !reduceMotion ? 0.35 : 0.12))
                     .frame(width: 12, height: 12)
                 Circle()
                     .fill(Color(red: 0.35, green: 0.64, blue: 1.0))

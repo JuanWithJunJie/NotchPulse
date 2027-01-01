@@ -72,8 +72,8 @@ struct AgentLogoView: View {
             mainIcon
                 .frame(width: size, height: size)
 
-            // Subtle live status ring dot at bottom-right when waiting or running
-            if state == .waitingApproval || state == .running || state == .completed {
+            // Subtle live status ring dot at bottom-right for all non-idle sessions
+            if state != .idle {
                 Circle()
                     .fill(statusDotColor)
                     .frame(width: max(5, size * 0.30), height: max(5, size * 0.30))

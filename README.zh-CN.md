@@ -29,9 +29,9 @@
 当你同时开着 **Antigravity**、**Claude Code**、**Codex**、**DeepSeek Harness** 和 **iTerm2** 跑多个 AI 任务时，最打断心流的事情就是不停切窗口确认：谁还在思考？谁已经写完？谁正卡在问询或审批上等你点头？
 
 **NotchPulse** 把 MacBook 顶部的物理刘海变成克制、顺滑的原生 AI 状态岛：
-- **平时安静贴合刘海**：默认收缩在刘海两侧，只展示像素风小人状态动效与实时 `5h / 7d` 额度；
+- **平时安静贴合刘海**：默认收缩在刘海两侧，展示像素伙伴和活动状态，展开后可查看 `5h / 7d` 用量；
 - **需要你时自动弹出 10 秒**：当某个 Agent 提出问询、等待审批或刚完成任务时，状态岛自动展开并播放提示音；如果你手头忙着没理它，10 秒后自动收回；
-- **100% 原生零依赖**：纯 Swift + SwiftUI + AppKit (`NSPanel`) + `SQLite3` + `Network` + `AVFoundation` 编写，无 Electron、无第三方 Swift 包、资源占用极低。
+- **100% 原生零依赖**：纯 Swift + SwiftUI + AppKit (`NSPanel`) + `SQLite3` + `Network` + macOS 原生音频工具 编写，无 Electron、无第三方 Swift 包、资源占用极低。
 
 ## 支持的五大监控源
 
@@ -41,16 +41,33 @@
 | **Claude Code** | `~/.claude/projects/*/*.jsonl`、Claude Desktop 会话与本地 Hook 桥接（`:17890`） | 任务清单同步（`TodoWrite` / `TaskCreate`）、刘海内直接 **允许 / 拒绝** 同步审批、API 错误态识别 |
 | **Codex** | `~/.codex/sessions/**/*.jsonl[.zst]` + `state_5.sqlite` & `thread_history_1.sqlite` | 同步官方会话名、执行计划、审批与输入请求、按来源智能跳转 VS Code / Desktop / iTerm2 |
 | **DeepSeek Harness** | `~/.dsh/sessions/*/*/session.v4.jsonl.zstd` + `session_projcache`（兼容旧版 `~/.deepseek`） | 实时流式轮次监控、Todo 清单、问询与待确认操作卡片、一键跳转应用 |
-| **iTerm2** | Apple Events 终端会话读取 | 活跃开发 Tab 状态追踪 + 一键切回对应窗口与 Tab |
+| **iTerm2** | Apple Events 终端会话读取 | 活跃开发 Tab 状态追踪 + 按会话 ID、终端设备或唯一标题定位窗格 |
 | **自定义 Webhook** | 本地 HTTP API（`127.0.0.1:17890`） | 任意脚本或自建 Agent 均可通过 `POST /api/event` 推送会话与任务进度 |
 
 ## 核心特性
 
 - **物理刘海自适应布局**：自动避让 MacBook 刘海遮挡区域（外接显示器自动居中顶部），跨桌面 Space 与全屏应用悬浮可见。
-- **像素风伙伴状态动效**：内置运行中（青蓝跃动）、待处理（琥珀招手）、已完成（翡翠庆祝，5 分钟后自动进入宁静常驻态）、错误（珊瑚红提醒）与待机五套像素动画。
+- **像素风伙伴状态动效**：内置运行中（青蓝跃动）、待处理（琥珀招手）、已完成（刘海庆祝 25 秒，会话行 5 分钟后恢复平静）、错误（珊瑚红提醒）与待机五套像素动画。
 - **高信噪比手风琴列表**：一行一会话，右侧展示系统真实 App 图标（`NSWorkspace`）与诚实的相对活跃时间（`运行中` / `刚刚` / `3m前`）；所有步骤完成后自动隐藏冗余清单。
-- **内置合成提示音**：自带街机 / 轻柔两套纯代码合成音效，完成与待处理即时提醒，支持一键静音。
-- **一键跳转与固定**：支持一键聚焦对应客户端或 iTerm2 Tab，支持固定展开，点击程序坞图标也可快速切换收放。
+- **内置合成提示音**：提供街机、灵动、竹韵、微触四套主题，使用合成音效和系统声音，完成与待处理即时提醒，支持一键静音。
+- **一键跳转与固定**：支持一键聚焦对应客户端或 iTerm2 Tab，支持固定展开，可通过菜单栏或 ⌥Space 切换收放。
+
+## 会话与额度
+
+在「设置 → 通用」可切换待处理优先或按最近更新排序。默认只提醒明确的问询和审批。开启问句识别后，本地日志中以问句结尾的回复也可能被标为待处理，但不会生成允许或拒绝按钮。
+
+点击左上角用量可查看各平台详情。展开时每 3.5 秒轮换有账户数据的平台。鼠标悬停、打开详情或设置时暂停。缺失的窗口显示 `--`。在「设置 → 监听源」分别管理本地读取和联网同步。
+
+| 平台 | 联网同步 | 本地数据 |
+| --- | --- | --- |
+| Antigravity | 默认启用，已安装时运行 `agy usage --json` | 近 5 小时和 7 天的 Token 用量 |
+| Codex | 默认关闭，可读取套餐、用量、代码审查配额和 Credits | 最近会话的额度缓存，已过重置时间的窗口失效 |
+| Claude Code | 默认关闭，可读取订阅、分模型周限和额外用量 | 按消息去重的 Token 用量 |
+| DeepSeek | 默认关闭，可读取账户余额及充值和赠送明细 | 按最后活跃时间归类的会话总量，仅为估算 |
+
+启用的来源约每 90 秒刷新，也可手动刷新。连接失败时会尝试已开启的本地来源。Codex 和 Claude 的账户接口可能随客户端版本变化。DeepSeek 的响应字段见[余额接口说明](https://api-docs.deepseek.com/api/get-user-balance/)。
+
+跳转优先使用已验证客户端的会话链接或 iTerm2 窗格标识。部分桌面客户端需要在「通用」中前往系统设置授权辅助功能。客户端未通过校验或目标不唯一时，可能仅切换应用或提示无法定位。请在实际客户端确认目标。
 
 ## 安装使用
 
@@ -58,11 +75,9 @@
 
 1. 前往 [GitHub Releases](https://github.com/JuanWithJunJie/NotchPulse/releases) 下载最新 `NotchPulse-v*.zip`。
 2. 解压后将 `NotchPulse.app` 拖入 `/Applications` 文件夹。
-3. 由于开源发布包使用本地 ad-hoc 签名（未经过 Apple 公证），首次运行前在终端执行一次解除隔离即可：
-   ```bash
-   xattr -cr /Applications/NotchPulse.app
-   open /Applications/NotchPulse.app
-   ```
+3. 发布包采用本地 ad-hoc 签名，未经 Apple 公证。请先核对下载来源。遇到系统提示时，请参阅 [Apple 安全打开应用指南](https://support.apple.com/zh-cn/102445)。
+
+已发布的安装包可能早于本文描述的改动，体验当前分支请从源码编译。
 
 ### 方式二：从源码编译
 
@@ -72,11 +87,14 @@
 ```bash
 git clone https://github.com/JuanWithJunJie/NotchPulse.git
 cd NotchPulse
+swift test
 ./scripts/build-app.sh
-open /Applications/NotchPulse.app
+open dist/NotchPulse.app
 ```
 
-开发调试可直接运行：
+构建脚本会验证签名并保留已有安装。首次安装可用 `./scripts/build-app.sh --install`。升级时请退出应用，在 Finder 中替换旧版本。应用移到最终位置后再复制 Hook 配置。
+
+开发调试可直接运行
 ```bash
 swift run
 ```
@@ -89,21 +107,45 @@ swift run
 2. 点击 **「复制 Claude Code Hooks 配置」**；
 3. 将复制出的 `hooks` 字段合并到 `~/.claude/settings.json` 即可。
 
+自动展开和悬停不会抢走当前应用的键盘焦点。可直接点选决定，或按 ⌥Space 聚焦审批卡，用 ←/→ 切换请求，回车允许，Esc 拒绝。设置和额度详情页禁用审批快捷键。10 秒后悬浮岛收起，同步审批仍可等待至 120 秒，超时返回拒绝。若桥接服务离线，脚本不返回决定，由 Claude Code 自行处理权限请求。参见 [Claude Code Hooks 文档](https://code.claude.com/docs/en/hooks#permissionrequest)。
+
 ## 本地 HTTP API
 
 NotchPulse 仅在本地回环地址 `127.0.0.1:17890` 监听：
 
 | 接口 | 方法 | 说明 |
 | :--- | :--- | :--- |
+| `/health` | `GET` | 仅返回服务是否在线 |
 | `/api/status` | `GET` | 查看运行状态、当前会话列表、额度快照与音效状态 |
 | `/api/event` | `POST` | 推送自定义 Agent 会话、任务清单或审批卡片 |
 | `/api/claude-hook` | `POST` | Claude Code Hooks 专用入口（支持 `PermissionRequest` 同步等待） |
 | `/api/quota` | `POST` | 自定义更新顶部 `5h` / `7d` 额度显示 |
 
+请使用本机 HTTP 客户端和回环地址 Host。POST 必须带 `Content-Type: application/json` 和准确的 `Content-Length`，正文最大 1 MiB，请求头最大 16 KiB。不接受带 Origin 或 Sec-Fetch-Site 的浏览器请求及分块传输。
+
+- 事件 ID 最长 256 字节。内置来源保留 `ag-`、`cc-local-`、`claude-`、`codex-`、`dsh-`、`iterm-tab-` 和 `deepseek-harness-queue` 前缀。内存最多保留 100 条推送会话，优先保留待审批项。
+- 状态可用 `running`、`waitingApproval`、`completed`、`idle` 或 `error`，每次最多 500 步。添加 `"approval":{"id":"build-1","detail":"发布？","wait":true}` 可同步等待决定。待处理 ID 重复时返回 409，队列最多 32 项。
+- 向 `/api/quota` 推送两个窗口的**已用**百分比，例如 `{"percent5h":20,"percent7d":45,"provider":"Codex"}`。两项都须为 0 至 100 的整数。自定义额度按平台保留到该平台下一次成功同步账户额度或应用重启。省略平台时归入 Webhook。
+- 向 `/api/event` 发送 `{"id":"custom-build-1","closed":true}` 可关闭对应会话，并拒绝其未决审批。也可将 `state` 设为 `closed`、`ended`、`session_end`、`sessionend` 或 `terminated`。Claude 的 `Stop` 结束本轮，`SessionEnd` 移除会话。
+
+推送示例
+
+```bash
+curl http://127.0.0.1:17890/api/event \
+  -H 'Content-Type: application/json' \
+  -d '{"id":"custom-build-1","title":"夜间构建","state":"running","tasks":[{"title":"编译","status":"done"},{"title":"集成测试","status":"in_progress"}]}'
+```
+
 ## 隐私与安全
 
-- **100% 本地运行**：不发起任何外网请求，所有日志解析、只读 SQLite 查询（`SQLITE_OPEN_READONLY`）与本地 HTTP 监听均严格停留在你的 Mac 本机。
-- **零埋点**：不包含任何统计分析或崩溃上报 SDK。
+- 日志在本机解析，SQLite 以只读方式打开。关闭某个监听源后，后续轮询会跳过该来源。Claude Hook 和本地日志开关相互独立。
+- HTTP 只绑定 IPv4 回环地址。本机进程可免认证推送事件，也可从 `/api/status` 读取会话标题、客户端与终端标识、跳转链接、额度及余额摘要。请只在可信 Mac 上使用，避免转发端口，批准前核对操作内容。
+- 启用本地监听后，应用会检查正在运行的客户端、当前用户的相关进程及有限启动参数、终端归属、会话注册表和锁文件，用于过滤已退出的会话。iTerm2 通过 Apple Events 访问。
+- 账户同步按平台单独控制。开启 Codex 后使用 `~/.codex/auth.json` 中的登录信息访问 `chatgpt.com`。开启 Claude 后使用 `~/.claude/.credentials.json` 或系统允许无交互读取的钥匙串条目访问 `api.anthropic.com`。开启 DeepSeek 后使用环境变量或 `~/.dsh/.credentials.yaml` 中的 API 密钥访问 `api.deepseek.com`。应用直接发出的账户查询使用固定 HTTPS 地址，不跟随重定向。
+- 如需仅使用本地数据，请将「联网同步订阅额度和余额」下的所有开关关闭，包括默认启用的 Antigravity。关闭后取消该来源正在进行的刷新，忽略迟到结果，已经发出的请求可能仍会完成。
+- 不包含统计分析或崩溃上报 SDK。
+
+[代码审查与验收记录](docs/review.zh-CN.md) 包含测试覆盖、采样限制与手动验证清单。
 
 ## 开源协议
 

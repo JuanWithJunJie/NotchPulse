@@ -13,6 +13,10 @@ let package = Package(
         .executableTarget(
             name: "NotchPulse",
             path: "Sources/NotchPulse"
+        ),
+        .testTarget(
+            name: "NotchPulseTests",
+            dependencies: ["NotchPulse"]
         )
     ]
 )

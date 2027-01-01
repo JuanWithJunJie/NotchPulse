@@ -4,6 +4,10 @@ struct ApprovalBannerView: View {
     @EnvironmentObject var state: AppState
     let approval: PendingApproval
 
+    private var session: AgentSession? {
+        state.sessions.first { $0.id == approval.sessionId }
+    }
+
     private var queueCount: Int { state.pendingApprovals.count }
     private var currentIndex: Int {
         min(max(0, state.selectedApprovalIndex), max(0, queueCount - 1))
@@ -22,13 +26,24 @@ struct ApprovalBannerView: View {
                         .foregroundColor(Color(red: 0.98, green: 0.78, blue: 0.34))
                 }
 
-                Text(approval.title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.95))
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(approval.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.95))
+                        .help(approval.title)
+                    if let session, session.title != approval.title {
+                        Text(session.title)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.white.opacity(0.70))
+                            .help(session.title)
+                    }
+                }
+                .lineLimit(1)
 
                 if let tool = approval.toolName, !tool.isEmpty {
                     Text(tool)
+                        .lineLimit(1)
+                        .help(tool)
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundColor(Color(red: 0.98, green: 0.80, blue: 0.40))
                         .padding(.horizontal, 6)
@@ -56,6 +71,7 @@ struct ApprovalBannerView: View {
                                 .background(Circle().fill(Color.white.opacity(0.08)))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("上一条审批")
 
                         Text("\(currentIndex + 1)/\(queueCount)")
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
@@ -73,20 +89,25 @@ struct ApprovalBannerView: View {
                                 .background(Circle().fill(Color.white.opacity(0.08)))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("下一条审批")
                     }
                 }
             }
 
             // Syntax-highlighted command / detail preview pill
             if !approval.detail.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(highlightedCommand(approval.detail))
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .lineLimit(1)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
+                ViewThatFits(in: .vertical) {
+                    detailText
+                    VStack(alignment: .leading, spacing: 2) {
+                        ScrollView(.vertical) { detailText }
+                        Text("滚动查看完整内容")
+                            .font(.system(size: 10))
+                            .foregroundColor(.white.opacity(0.68))
+                            .padding([.leading, .bottom], 6)
+                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxHeight: 126)
+                .fixedSize(horizontal: false, vertical: true)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(Color.black.opacity(0.42))
@@ -99,7 +120,10 @@ struct ApprovalBannerView: View {
 
             // Footer action row: keyboard hints + Jump / Deny / Allow
             HStack(spacing: 6) {
-                HStack(spacing: 4) {
+                if !approval.isReadOnlyJump {
+                    Text(HotKeyService.shared.isRegistered ? "点击或按 ⌥Space 聚焦" : "点击面板聚焦")
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.65))
                     keyCap("↵")
                     Text("允许")
                         .font(.system(size: 10))
@@ -112,9 +136,13 @@ struct ApprovalBannerView: View {
 
                 Spacer(minLength: 6)
 
-                if let targetApp = approval.targetApp, !targetApp.isEmpty {
+                if let targetApp = approval.targetApp ?? session?.jumpTargetApp, !targetApp.isEmpty {
                     Button {
-                        _ = WindowJumpService.shared.jump(appName: targetApp, windowHint: nil)
+                        if let session, session.jumpTargetApp == targetApp {
+                            state.jumpToSession(session)
+                        } else if !WindowJumpService.shared.jump(appName: targetApp, windowHint: nil) {
+                            state.showToast("未找到运行中的 \(targetApp)")
+                        }
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.up.forward.app")
@@ -134,35 +162,39 @@ struct ApprovalBannerView: View {
                     .help("跳转到 \(targetApp)")
                 }
 
-                Button {
-                    state.resolveApproval(id: approval.id, decision: .deny)
-                } label: {
-                    Text("拒绝")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.84))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.white.opacity(0.10))
-                        )
-                }
-                .buttonStyle(.plain)
+                if !approval.isReadOnlyJump {
+                    Button {
+                        guard state.activeApproval == approval else { return }
+                        state.resolveApproval(id: approval.id, decision: .deny)
+                    } label: {
+                        Text("拒绝")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.84))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color.white.opacity(0.10))
+                            )
+                    }
+                    .buttonStyle(.plain)
 
-                Button {
-                    state.resolveApproval(id: approval.id, decision: .allow)
-                } label: {
-                    Text("允许")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundColor(Color(red: 0.12, green: 0.09, blue: 0.02))
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color(red: 0.96, green: 0.78, blue: 0.40))
-                        )
+                    Button {
+                        guard state.activeApproval == approval else { return }
+                        state.resolveApproval(id: approval.id, decision: .allow)
+                    } label: {
+                        Text("允许")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundColor(Color(red: 0.12, green: 0.09, blue: 0.02))
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color(red: 0.96, green: 0.78, blue: 0.40))
+                            )
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 10)
@@ -184,6 +216,19 @@ struct ApprovalBannerView: View {
                         .stroke(Color(red: 0.95, green: 0.74, blue: 0.30).opacity(0.40), lineWidth: 0.9)
                 )
         )
+    }
+
+    private var detailText: some View {
+        // Preserve every line. For large payloads skip token styling, which
+        // otherwise rebuilds thousands of attributed runs on each HUD update.
+        Text(approval.detail.utf8.count > 4096 ? AttributedString(approval.detail) : highlightedCommand(approval.detail))
+            .font(.system(size: 11.5, design: .monospaced))
+            .foregroundColor(.white.opacity(0.86))
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
     }
 
     private func keyCap(_ label: String) -> some View {

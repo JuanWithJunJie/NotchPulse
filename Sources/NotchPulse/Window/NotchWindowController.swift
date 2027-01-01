@@ -7,6 +7,32 @@ final class FloatingNotchPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+/// Only an explicitly focused panel can handle shortcuts. Match the rendered
+/// banner as well as the queue so a just-arrived request cannot take a keystroke
+/// intended for the previous one.
+enum IslandShortcut: Equatable {
+    case allow(String), deny(String), previous, next, closeDetails, collapse
+
+    static func action(
+        keyCode: UInt16, modifiers: NSEvent.ModifierFlags, isRepeat: Bool,
+        focused: Bool, showingDetails: Bool,
+        active: PendingApproval?, displayed: PendingApproval?, queueCount: Int
+    ) -> Self? {
+        guard focused, !isRepeat,
+              modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return nil }
+        if showingDetails { return keyCode == 53 ? .closeDetails : nil }
+        guard let active else { return keyCode == 53 ? .collapse : nil }
+        guard active == displayed else { return nil }
+        switch keyCode {
+        case 36, 76: return active.isReadOnlyJump ? nil : .allow(active.id)
+        case 53: return active.isReadOnlyJump ? .collapse : .deny(active.id)
+        case 123 where queueCount > 1: return .previous
+        case 124 where queueCount > 1: return .next
+        default: return nil
+        }
+    }
+}
+
 @MainActor
 final class NotchWindowController: NSObject {
     private let state: AppState
@@ -18,6 +44,7 @@ final class NotchWindowController: NSObject {
     private var localMouseMonitor: Any?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
+    private var displayedApproval: PendingApproval?
 
     private var expandIntentTask: DispatchWorkItem?
     private var collapseGraceTask: DispatchWorkItem?
@@ -30,8 +57,8 @@ final class NotchWindowController: NSObject {
     private var currentVisualSize: CGSize = CGSize(width: 220, height: 32)
     private var expandedCanvasSize: CGSize {
         let screenMaxH = (targetScreen()?.frame.height ?? 900) - 90
-        let neededH = max(560, min(screenMaxH, currentVisualSize.height + 64))
-        return CGSize(width: 616, height: neededH)
+        let neededH = min(screenMaxH, max(560, currentVisualSize.height + 64))
+        return CGSize(width: max(616, state.hardwareNotchWidth + 424), height: neededH)
     }
 
     init(state: AppState) {
@@ -39,9 +66,9 @@ final class NotchWindowController: NSObject {
         super.init()
         detectNotchGeometry()
         setupPanel()
+        setupGlobalHotKey()
         setupStatusBarItem()
         setupMouseAndKeyMonitors()
-        setupGlobalHotKey()
         observeState()
         observeScreenAndSpaceChanges()
         startVisibilityWatchdog()
@@ -50,9 +77,14 @@ final class NotchWindowController: NSObject {
         state.onRequestAutoExpand = { [weak self] duration in
             self?.autoExpandForEvent(duration: duration)
         }
+        state.onRequestCollapse = { [weak self] in
+            self?.collapse(forceUnpin: true)
+        }
     }
 
     deinit {
+        autoExpandTimer?.invalidate()
+        visibilityWatchdog?.invalidate()
         if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
         if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
         if let m = globalClickMonitor { NSEvent.removeMonitor(m) }
@@ -160,6 +192,13 @@ final class NotchWindowController: NSObject {
             },
             onTapCollapsed: { [weak self] in
                 self?.expand(pin: false, focusKeyboard: true)
+            },
+            onApprovalVisibilityChanged: { [weak self] approval, visible in
+                if visible {
+                    self?.displayedApproval = approval
+                } else if self?.displayedApproval == approval {
+                    self?.displayedApproval = nil
+                }
             }
         )
         .environmentObject(state)
@@ -195,7 +234,8 @@ final class NotchWindowController: NSObject {
         }
 
         let menu = NSMenu()
-        let toggleItem = NSMenuItem(title: "展开 / 收起悬浮岛（⌥Space）", action: #selector(menuToggleIsland), keyEquivalent: "i")
+        let toggleTitle = HotKeyService.shared.isRegistered ? "展开 / 收起悬浮岛（⌥Space）" : "展开 / 收起悬浮岛"
+        let toggleItem = NSMenuItem(title: toggleTitle, action: #selector(menuToggleIsland), keyEquivalent: "i")
         toggleItem.target = self
         menu.addItem(toggleItem)
 
@@ -213,7 +253,7 @@ final class NotchWindowController: NSObject {
         HotKeyService.shared.registerOptionSpace { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                if self.state.isExpanded {
+                if self.state.isExpanded, self.state.activeApproval == nil || self.panel?.isKeyWindow == true {
                     self.collapse(forceUnpin: true)
                 } else {
                     self.expand(pin: true, focusKeyboard: true)
@@ -250,41 +290,27 @@ final class NotchWindowController: NSObject {
         }
 
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-            guard let self, self.state.isExpanded else { return event }
-            switch event.keyCode {
-            case 36, 76: // Return / Enter
-                if self.state.activeApproval != nil && !self.state.showSettings {
-                    self.state.resolveActiveApproval(.allow)
-                    return nil
+            guard let self, self.state.isExpanded, let panel = self.panel,
+                  let action = IslandShortcut.action(
+                    keyCode: event.keyCode, modifiers: event.modifierFlags, isRepeat: event.isARepeat,
+                    focused: event.window === panel && panel.isKeyWindow,
+                    showingDetails: self.state.showSettings || self.state.showUsageDetail,
+                    active: self.state.activeApproval, displayed: self.displayedApproval,
+                    queueCount: self.state.pendingApprovals.count
+                  ) else { return event }
+            switch action {
+            case .allow(let id): self.state.resolveApproval(id: id, decision: .allow)
+            case .deny(let id): self.state.resolveApproval(id: id, decision: .deny)
+            case .previous: self.state.selectNextApproval(delta: -1)
+            case .next: self.state.selectNextApproval(delta: 1)
+            case .closeDetails:
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    self.state.showSettings = false
+                    self.state.showUsageDetail = false
                 }
-            case 53: // Escape
-                if self.state.showSettings || self.state.showUsageDetail {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        self.state.showSettings = false
-                        self.state.showUsageDetail = false
-                    }
-                    return nil
-                } else if self.state.activeApproval != nil {
-                    self.state.resolveActiveApproval(.deny)
-                    return nil
-                } else {
-                    self.collapse(forceUnpin: true)
-                    return nil
-                }
-            case 123: // Left arrow
-                if self.state.pendingApprovals.count > 1 {
-                    self.state.selectNextApproval(delta: -1)
-                    return nil
-                }
-            case 124: // Right arrow
-                if self.state.pendingApprovals.count > 1 {
-                    self.state.selectNextApproval(delta: 1)
-                    return nil
-                }
-            default:
-                break
+            case .collapse: self.collapse(forceUnpin: true)
             }
-            return event
+            return nil
         }
     }
 
@@ -296,9 +322,6 @@ final class NotchWindowController: NSObject {
                 cancelAutoExpandTimer()
                 collapseGraceTask?.cancel()
                 collapseGraceTask = nil
-                if !state.pendingApprovals.isEmpty, panel?.isKeyWindow == false {
-                    panel?.makeKey()
-                }
             } else {
                 // While a 10s event auto-expand countdown is actively running, let the 10s timer own the refold
                 guard autoExpandTimer == nil else { return }
@@ -330,7 +353,7 @@ final class NotchWindowController: NSObject {
                             guard let self else { return }
                             self.expandIntentTask = nil
                             if self.interactiveHitRect(expanded: false).contains(NSEvent.mouseLocation) {
-                                self.expand(pin: false, focusKeyboard: !self.state.pendingApprovals.isEmpty)
+                                self.expand(pin: false)
                             }
                         }
                     }
@@ -378,6 +401,8 @@ final class NotchWindowController: NSObject {
 
     func collapse(forceUnpin: Bool) {
         cancelAutoExpandTimer()
+        if panel?.isKeyWindow == true { panel?.resignKey() }
+        displayedApproval = nil
         expandIntentTask?.cancel()
         expandIntentTask = nil
         collapseGraceTask?.cancel()
@@ -416,7 +441,7 @@ final class NotchWindowController: NSObject {
     func autoExpandForEvent(duration: TimeInterval = 10.0) {
         cancelAutoExpandTimer()
         // Do NOT play expand micro-tick here so the Completion / Waiting chime plays solo & crisp
-        expand(pin: false, focusKeyboard: !state.pendingApprovals.isEmpty, playExpandSound: false)
+        expand(pin: false, playExpandSound: false)
 
         // If cursor is already inside the island, don't auto-refold out from under them
         if interactiveHitRect(expanded: true).contains(NSEvent.mouseLocation) || state.isPinned {
@@ -438,7 +463,7 @@ final class NotchWindowController: NSObject {
                 if remaining <= 0 {
                     self.cancelAutoExpandTimer()
                     let hovering = self.interactiveHitRect(expanded: true).contains(NSEvent.mouseLocation)
-                    if !hovering && !self.state.isPinned && !self.state.showSettings {
+                    if !hovering && !self.state.isPinned && !self.state.showSettings && !self.state.showUsageDetail {
                         self.collapse(forceUnpin: false)
                     }
                 } else {
@@ -498,9 +523,10 @@ final class NotchWindowController: NSObject {
     private func startVisibilityWatchdog() {
         visibilityWatchdog = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.ensurePanelVisible()
+                if self?.panel?.isVisible == false { self?.ensurePanelVisible() }
             }
         }
+        visibilityWatchdog?.tolerance = 0.5
     }
 
     private func reanchorAndBringToFront() {
@@ -511,13 +537,8 @@ final class NotchWindowController: NSObject {
     }
 
     private func ensurePanelVisible() {
-        guard let panel else { return }
-        if !panel.isVisible {
-            panel.orderFrontRegardless()
-        } else {
-            // Re-assert level above menu bar after space/fullscreen switches
-            panel.orderFrontRegardless()
-        }
+        // Reassert the level after Space/fullscreen switches or if hidden.
+        panel?.orderFrontRegardless()
     }
 
     // MARK: - Menu Actions

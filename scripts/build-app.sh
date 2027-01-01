@@ -3,13 +3,18 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="NotchPulse"
-BUILD_DIR="$ROOT_DIR/.build/release"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
+
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--install" ) ]]; then
+    echo "Usage: $0 [--install]" >&2
+    exit 2
+fi
 
 echo "🔨 Building $APP_NAME (release)..."
 cd "$ROOT_DIR"
 swift build -c release
+BUILD_DIR="$(swift build -c release --show-bin-path)"
 
 echo "📦 Packaging $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
@@ -19,14 +24,9 @@ mkdir -p "$APP_BUNDLE/Contents/Resources"
 cp "$BUILD_DIR/$APP_NAME" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
-if [ -f "$ROOT_DIR/brand/AppIcon.icns" ]; then
-    cp "$ROOT_DIR/brand/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
-fi
-
-if [ -f "$ROOT_DIR/scripts/claude-hook.sh" ]; then
-    cp "$ROOT_DIR/scripts/claude-hook.sh" "$APP_BUNDLE/Contents/Resources/claude-hook.sh"
-    chmod +x "$APP_BUNDLE/Contents/Resources/claude-hook.sh"
-fi
+cp "$ROOT_DIR/brand/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+cp "$ROOT_DIR/scripts/claude-hook.sh" "$APP_BUNDLE/Contents/Resources/claude-hook.sh"
+chmod +x "$APP_BUNDLE/Contents/Resources/claude-hook.sh"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -61,25 +61,18 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-# Ad-hoc sign so macOS allows smooth local execution
-codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+plutil -lint "$APP_BUNDLE/Contents/Info.plist"
+codesign --force --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
 
-# Refresh macOS Finder/LaunchServices icon registration
-touch "$APP_BUNDLE"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_BUNDLE" >/dev/null 2>&1 || true
-
-# Sync to /Applications/NotchPulse.app so Launchpad, Spotlight, and Dock always stay up to date
-INSTALL_BUNDLE="/Applications/$APP_NAME.app"
-if [ -w "/Applications" ]; then
-    echo "📲 Installing to $INSTALL_BUNDLE..."
-    rm -rf "$INSTALL_BUNDLE"
+echo "Built $APP_BUNDLE"
+if [[ "${1:-}" == "--install" ]]; then
+    INSTALL_BUNDLE="/Applications/$APP_NAME.app"
+    if [[ -e "$INSTALL_BUNDLE" || -L "$INSTALL_BUNDLE" ]]; then
+        echo "Existing installation left untouched. Quit the app and replace it in Finder to upgrade." >&2
+        exit 1
+    fi
     ditto "$APP_BUNDLE" "$INSTALL_BUNDLE"
-    touch "$INSTALL_BUNDLE"
-    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALL_BUNDLE" >/dev/null 2>&1 || true
+    codesign --verify --deep --strict "$INSTALL_BUNDLE"
+    echo "Installed $INSTALL_BUNDLE"
 fi
-
-echo "✅ Done! App bundle created at:"
-echo "   $APP_BUNDLE"
-[ -d "$INSTALL_BUNDLE" ] && echo "   $INSTALL_BUNDLE"
-echo ""
-echo "🚀 Launch with: open \"$INSTALL_BUNDLE\""

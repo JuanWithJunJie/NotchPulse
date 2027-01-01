@@ -11,8 +11,7 @@ struct PixelMascotView: View {
     var size: CGFloat = 24
     var calm: Bool = false
 
-    @State private var tick: Int = 0
-    private let timer = Timer.publish(every: 0.24, on: .main, in: .common).autoconnect()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var bodyColor: Color {
         switch state {
@@ -199,8 +198,14 @@ struct PixelMascotView: View {
     }
 
     var body: some View {
+        TimelineView(.animation(minimumInterval: 0.24, paused: reduceMotion || state == .error)) { timeline in
+            sprite(frame: reduceMotion ? 0 : Int(timeline.date.timeIntervalSinceReferenceDate / 0.24))
+        }
+    }
+
+    private func sprite(frame: Int) -> some View {
         Canvas { context, canvasSize in
-            let matrix = grid(frame: tick)
+            let matrix = grid(frame: frame)
             let rows = matrix.count
             let cols = matrix[0].count
             let cellW = canvasSize.width / CGFloat(cols)
@@ -231,8 +236,5 @@ struct PixelMascotView: View {
         }
         .frame(width: size, height: size * 0.84)
         .shadow(color: bodyColor.opacity((state == .idle || calm) ? 0.20 : 0.55), radius: (state == .idle || calm) ? 3.5 : 5, x: 0, y: 0)
-        .onReceive(timer) { _ in
-            tick = (tick + 1) % 66
-        }
     }
 }
