@@ -23,6 +23,7 @@ final class SoundService {
     private struct SoundKey: Hashable {
         let cue: PixelCue
         let companion: Companion
+        let agent: AgentSource?
         let arcade: Bool
     }
     private var bank: [SoundKey: Data] = [:]
@@ -44,7 +45,7 @@ final class SoundService {
 
     private init() {}
 
-    func play(_ cue: PixelCue, preview: Bool = false) {
+    func play(_ cue: PixelCue, preview: Bool = false, agent: AgentSource? = nil) {
         guard cue.isAudible(enabled: enabled, alertsOnly: alertsOnly, preview: preview) else { return }
         let selected = theme
         let character = companion
@@ -63,13 +64,13 @@ final class SoundService {
             let description: String
             do {
                 if selected == .crystal || selected == .retroArcade || cue.isSurprise || cue == .failure {
-                    let key = SoundKey(cue: cue, companion: character, arcade: selected == .retroArcade)
-                    let data = self.bank[key] ?? self.synthesizedWav(cue, companion: character, arcade: key.arcade)
+                    let key = SoundKey(cue: cue, companion: character, agent: agent, arcade: selected == .retroArcade)
+                    let data = self.bank[key] ?? self.synthesizedWav(cue, companion: character, arcade: key.arcade, agent: agent)
                     self.bank[key] = data
                     next = try AVAudioPlayer(data: data)
                     gain = volume
                     let texture = key.arcade ? "retro" : "crystal"
-                    description = "\(texture)-\(character.rawValue)-\(cue.rawValue)"
+                    description = "\(texture)-\(agent?.rawValue ?? character.rawValue)-\(cue.rawValue)"
                 } else {
                     guard let file = self.soundFile(cue, theme: selected) else { return }
                     next = try AVAudioPlayer(contentsOf: file.url)
@@ -240,7 +241,7 @@ final class SoundService {
 
     // Short, non-looping UI sounds. The stepped fundamental provides the pixel
     // texture, with a quieter, bright transient for the glass edge.
-    func synthesizedWav(_ cue: PixelCue, companion: Companion, arcade: Bool) -> Data {
+    func synthesizedWav(_ cue: PixelCue, companion: Companion, arcade: Bool, agent: AgentSource? = nil) -> Data {
         func tap(_ pitch: Double, to end: Double? = nil, at start: Double = 0,
                  length: Double, gain: Double) -> ChipTone {
             ChipTone(freq: pitch, endFreq: end, start: start, duration: length,
@@ -254,6 +255,28 @@ final class SoundService {
                      _ level: Double, _ wave: ChipWave) -> ChipTone {
                 ChipTone(freq: hz, endFreq: end, start: time + offset, duration: length,
                          gain: level * gain, wave: wave, decayRate: 4.1)
+            }
+            if let agent {
+                switch agent {
+                case .codex: // Servo and ear switch.
+                    return [hit(1020, 510, 0, 0.066, 0.83, attack),
+                            hit(1540, 915, 0.053, 0.066, 0.64, .triangle)]
+                case .claudeCode: // Two shells meeting.
+                    return [hit(625, 194, 0, 0.086, 0.9, .triangle),
+                            hit(933, 310, 0.039, 0.051, 0.62, attack)]
+                case .deepseekHarness: // A bubble followed by a droplet.
+                    return [hit(310, 980, 0, 0.143, 0.94, .glass),
+                            hit(689, 1650, 0.078, 0.084, 0.52, attack)]
+                case .antigravity: // Two overlapping glass transients.
+                    return [hit(1220, 1590, 0, 0.17, 0.77, .glass),
+                            hit(1810, 2100, 0.062, 0.12, 0.5, .glass)]
+                case .iTerm2:
+                    return [hit(876, 230, 0, 0.075, 0.76, attack),
+                            hit(640, 187, 0.058, 0.065, 0.64, attack)]
+                case .webhook:
+                    return [hit(348, 738, 0, 0.123, 0.92, .triangle),
+                            hit(810, 462, 0.081, 0.092, 0.52, attack)]
+                }
             }
             switch companion {
             case .onigiri: // Wooden stamp, then a soft clack.
@@ -302,6 +325,9 @@ final class SoundService {
         if cue.isAlert || cue.isSurprise || cue == .failure {
             let level = cue == .encore || cue == .failure ? 0.32 : 0.14
             tones += accent(at: cue.accent, gain: level)
+        }
+        if agent != nil, cue == .stepDone || cue == .allow || cue == .deny {
+            tones += accent(at: cue.accent, gain: 0.12)
         }
         return renderChipWav(tones)
     }

@@ -4,6 +4,7 @@ import SwiftUI
 /// Renders the authentic macOS app icon for Google Antigravity (loaded from /Applications/Antigravity.app)
 /// and crisp brand marks for Claude Code, Codex, DeepSeek Harness, and iTerm2.
 struct AgentLogoView: View {
+    @EnvironmentObject private var model: AppState
     let source: AgentSource
     var state: SessionActivityState = .idle
     var size: CGFloat = 18
@@ -194,7 +195,9 @@ struct AgentLogoView: View {
             }
 
         case .webhook:
-            PixelMascotView(state: state, size: size, animated: false)
+            // Keep the small source mark static, using the same colours as its row.
+            PixelSprite(companion: model.companion, pose: CompanionPose(activity: state),
+                        size: size, source: .webhook)
         }
     }
 }

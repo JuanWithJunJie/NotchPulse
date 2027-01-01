@@ -6,7 +6,7 @@
 
 [English](README.md) · **[下载应用](https://github.com/JuanWithJunJie/NotchPulse/releases/latest)** · [同步审批](#接入-claude-code-同步审批-hooks) · [API](#本地-http-api)
 
-**NotchPulse** 把编程助手的状态放在 MacBook 刘海旁。外接显示器上，像素伙伴会出现在屏幕顶部中央。
+**NotchPulse** 把编程助手的状态放在 MacBook 刘海旁。面板收起时，精灵跟随优先会话。外接显示器上，精灵会出现在屏幕顶部中央。
 
 任务完成、需要输入或等待审批时，面板自动展开 **10 秒**，键盘焦点仍留在编辑器里。错过了提醒，按 **⌥ Space** 就能再看一眼。
 
@@ -34,9 +34,10 @@ curl -fsS http://127.0.0.1:17890/api/event \
 ## 核心特性
 
 - **回到对应窗口。** 点会话可切换到客户端或对应的 iTerm2 窗格。追踪长任务时可以固定面板，步骤全部完成后清单自动收起。
-- **选一位像素伙伴。** 「设置 → 像素伙伴」里有饭团课长、气鼓河豚、八爪码农和暴走萝卜。每位都有运行、待处理、完成、报错和空闲五种姿势。系统开启「减少动态效果」后保留关键姿势。
+- **按精灵认出 Agent。** Codex 用猫耳机甲，DeepSeek 用圆肚鲸，Antigravity 用双子星，Claude Code 用静态小螃蟹，iTerm2 用口袋终端，Webhook 用信使。蓝色代表运行，琥珀色代表待处理，绿色代表完成，红色代表出错，灰色代表空闲。
+- **预览五种状态。** 在「设置 → 伙伴」中点选精灵和状态。开启系统的「减少动态效果」即可停用循环动效。关闭「按 Agent 显示软糖精灵」可恢复原来的像素伙伴，仍可选择饭团课长、气鼓河豚、八爪码农和暴走萝卜。
 - **决定哪些事值得响一声。** 默认音效是「琉璃」，也能选「街机」「灵动」「竹韵」或「微触」。打开「仅重要提醒」后，只有任务完成或需要你处理时才响。静音时仍能看动作。
-- **找彩蛋。** 在预览或空列表里点三次伙伴，依次触发爱心、流星和角色专属动作。
+- **找彩蛋。** 在预览或空列表里点三次伙伴，依次触发爱心、流星和角色专属彩蛋。静态小螃蟹显示独立图标。「琉璃」和「街机」会随角色改变音效，循环动作不发声。
 
 应用使用 SwiftUI 和 AppKit 实现，无第三方 Swift 包依赖。
 
@@ -150,7 +151,7 @@ curl http://127.0.0.1:17890/api/event \
 
 ## 项目结构
 
-[应用入口](Sources/NotchPulse/App) · [本地服务](Sources/NotchPulse/Services) · [界面与像素伙伴](Sources/NotchPulse/Views) · [测试](Tests/NotchPulseTests)
+[应用入口](Sources/NotchPulse/App) · [本地服务](Sources/NotchPulse/Services) · [界面与伙伴](Sources/NotchPulse/Views) · [测试](Tests/NotchPulseTests)
 
 ## 隐私与安全
 

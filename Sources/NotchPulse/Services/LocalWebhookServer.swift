@@ -105,6 +105,7 @@ final class LocalWebhookServer {
                 "soundEnabled": state.soundEnabled,
                 "soundTheme": state.soundTheme.rawValue,
                 "companion": state.companion.rawValue,
+                "softAgents": state.softAgents,
                 "lastSound": SoundService.shared.lastPlayedDescription,
                 "lastTransition": state.lastTransitionLog,
                 "accessibilityTrusted": WindowJumpService.shared.isAccessibilityTrusted,

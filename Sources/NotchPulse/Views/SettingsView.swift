@@ -3,7 +3,7 @@ import AppKit
 
 private enum SettingsTab: String, CaseIterable {
     case general = "通用"
-    case companion = "像素伙伴"
+    case companion = "伙伴"
     case sources = "监听源"
     case hooks = "Hooks & 测试"
 }
@@ -364,7 +364,7 @@ struct SettingsView: View {
 
     private func showPreview(_ cue: PixelCue) {
         preview = PixelReaction(cue)
-        if state.soundEnabled { SoundService.shared.play(cue, preview: true) }
+        state.play(cue, source: state.islandSession?.source ?? .codex, preview: true)
     }
 
     private func previewChip(_ title: String, action: @escaping () -> Void) -> some View {
