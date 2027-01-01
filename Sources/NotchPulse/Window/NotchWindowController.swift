@@ -51,8 +51,6 @@ final class NotchWindowController: NSObject {
     private var shrinkFrameTask: DispatchWorkItem?
     private var autoExpandTimer: Timer?
     private var visibilityWatchdog: Timer?
-    private var autoExpandDeadline: Date?
-    private var autoExpandDuration: TimeInterval = 10.0
 
     private var currentVisualSize: CGSize = CGSize(width: 220, height: 32)
     private var expandedCanvasSize: CGSize {
@@ -304,10 +302,8 @@ final class NotchWindowController: NSObject {
             case .previous: self.state.selectNextApproval(delta: -1)
             case .next: self.state.selectNextApproval(delta: 1)
             case .closeDetails:
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    self.state.showSettings = false
-                    self.state.showUsageDetail = false
-                }
+                self.state.showSettings = false
+                self.state.showUsageDetail = false
             case .collapse: self.collapse(forceUnpin: true)
             }
             return nil
@@ -393,9 +389,7 @@ final class NotchWindowController: NSObject {
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            withAnimation(.spring(response: 0.31, dampingFraction: 0.84)) {
-                self.state.isExpanded = true
-            }
+            self.state.isExpanded = true
         }
     }
 
@@ -420,9 +414,7 @@ final class NotchWindowController: NSObject {
             SoundService.shared.playCollapse()
         }
 
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-            state.isExpanded = false
-        }
+        state.isExpanded = false
 
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor in
@@ -448,26 +440,16 @@ final class NotchWindowController: NSObject {
             return
         }
 
-        autoExpandDuration = max(2.0, duration)
-        autoExpandDeadline = Date().addingTimeInterval(autoExpandDuration)
-        state.autoCollapseProgress = 1.0
-
-        autoExpandTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        let interval = DateInterval(start: Date(), duration: max(2, duration))
+        state.autoCollapseInterval = interval
+        autoExpandTimer = Timer.scheduledTimer(withTimeInterval: interval.duration, repeats: false) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
-                guard let deadline = self.autoExpandDeadline else {
-                    self.cancelAutoExpandTimer()
-                    return
-                }
-                let remaining = deadline.timeIntervalSinceNow
-                if remaining <= 0 {
-                    self.cancelAutoExpandTimer()
-                    let hovering = self.interactiveHitRect(expanded: true).contains(NSEvent.mouseLocation)
-                    if !hovering && !self.state.isPinned && !self.state.showSettings && !self.state.showUsageDetail {
-                        self.collapse(forceUnpin: false)
-                    }
-                } else {
-                    self.state.autoCollapseProgress = max(0, min(1, remaining / self.autoExpandDuration))
+                // A newer peek or hover may have superseded this callback.
+                guard let self, self.state.autoCollapseInterval == interval else { return }
+                self.cancelAutoExpandTimer()
+                let hovering = self.interactiveHitRect(expanded: true).contains(NSEvent.mouseLocation)
+                if !hovering && !self.state.isPinned && !self.state.showSettings && !self.state.showUsageDetail {
+                    self.collapse(forceUnpin: false)
                 }
             }
         }
@@ -476,9 +458,8 @@ final class NotchWindowController: NSObject {
     private func cancelAutoExpandTimer() {
         autoExpandTimer?.invalidate()
         autoExpandTimer = nil
-        autoExpandDeadline = nil
-        if state.autoCollapseProgress != nil {
-            state.autoCollapseProgress = nil
+        if state.autoCollapseInterval != nil {
+            state.autoCollapseInterval = nil
         }
     }
 

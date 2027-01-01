@@ -10,6 +10,7 @@ struct PixelMascotView: View {
     let state: SessionActivityState
     var size: CGFloat = 24
     var calm: Bool = false
+    var animated: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -198,8 +199,12 @@ struct PixelMascotView: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.24, paused: reduceMotion || state == .error)) { timeline in
-            sprite(frame: reduceMotion ? 0 : Int(timeline.date.timeIntervalSinceReferenceDate / 0.24))
+        if !animated || reduceMotion || state == .error {
+            sprite(frame: 0)
+        } else {
+            TimelineView(.animation(minimumInterval: 0.24)) { timeline in
+                sprite(frame: Int(timeline.date.timeIntervalSinceReferenceDate / 0.24))
+            }
         }
     }
 
@@ -235,6 +240,5 @@ struct PixelMascotView: View {
             }
         }
         .frame(width: size, height: size * 0.84)
-        .shadow(color: bodyColor.opacity((state == .idle || calm) ? 0.20 : 0.55), radius: (state == .idle || calm) ? 3.5 : 5, x: 0, y: 0)
     }
 }

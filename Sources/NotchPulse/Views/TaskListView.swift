@@ -4,9 +4,6 @@ struct TaskListView: View {
     @EnvironmentObject var state: AppState
     let session: AgentSession
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse: Bool = false
-
     private let maxCollapsedCount = 4
 
     private var prioritizedTasks: [TaskStep] {
@@ -44,9 +41,13 @@ struct TaskListView: View {
         let hiddenCount = max(0, tasks.count - visibleTasks.count)
 
         VStack(alignment: .leading, spacing: 5) {
+            Divider()
+                .padding(.vertical, 2)
+
             Text(headerSummary)
+                .monospacedDigit()
                 .font(.system(size: 10.2, weight: .medium))
-                .foregroundColor(.white.opacity(0.48))
+                .foregroundColor(.white.opacity(0.67))
 
             VStack(alignment: .leading, spacing: 4.5) {
                 ForEach(visibleTasks) { step in
@@ -68,50 +69,29 @@ struct TaskListView: View {
             if hiddenCount > 0 || (state.expandAllTasks && tasks.count > maxCollapsedCount) {
                 Button {
                     if state.soundEnabled { SoundService.shared.playClick() }
-                    withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
-                        state.expandAllTasks.toggle()
-                    }
+                    state.expandAllTasks.toggle()
                 } label: {
-                    Text(state.expandAllTasks ? "收起部分任务" : "... +\(hiddenCount) 更多任务")
+                    Text(state.expandAllTasks ? "收起任务" : "展开其余 \(hiddenCount) 项")
                         .font(.system(size: 10.2, weight: .medium))
-                        .foregroundColor(.white.opacity(0.42))
-                        .padding(.leading, 16)
+                        .foregroundStyle(Color(hex: 0x9ED0FF))
+                        .frame(minHeight: 18)
+                        .padding(.leading, 19)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.black.opacity(0.28))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.white.opacity(0.06), lineWidth: 0.8)
-                )
-        )
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
-        }
     }
 
     @ViewBuilder
     private func statusIndicator(for status: TaskStepStatus) -> some View {
         switch status {
         case .inProgress:
-            ZStack {
-                Circle()
-                    .fill(Color(red: 0.30, green: 0.58, blue: 1.0).opacity(pulse && !reduceMotion ? 0.35 : 0.12))
-                    .frame(width: 12, height: 12)
-                Circle()
-                    .fill(Color(red: 0.35, green: 0.64, blue: 1.0))
-                    .frame(width: 5.5, height: 5.5)
-            }
-            .frame(width: 12, height: 12)
+            Image(systemName: "circle.inset.filled")
+                .font(.system(size: 11))
+                .foregroundStyle(Color(hex: 0x76B9FF))
+                .frame(width: 12, height: 12)
 
         case .done:
             Image(systemName: "checkmark.circle.fill")
@@ -128,12 +108,12 @@ struct TaskListView: View {
         case .skipped:
             Image(systemName: "minus.circle")
                 .font(.system(size: 11))
-                .foregroundColor(.white.opacity(0.32))
+                .foregroundColor(.white.opacity(0.56))
                 .frame(width: 12, height: 12)
 
         case .pending:
-            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                .stroke(Color.white.opacity(0.30), lineWidth: 1.1)
+            Circle()
+                .stroke(Color.white.opacity(0.5), lineWidth: 1.1)
                 .frame(width: 10, height: 10)
                 .frame(width: 12, height: 12)
         }
@@ -143,9 +123,9 @@ struct TaskListView: View {
         switch status {
         case .inProgress: return .white.opacity(0.95)
         case .pending: return .white.opacity(0.66)
-        case .done: return .white.opacity(0.44)
+        case .done: return .white.opacity(0.60)
         case .failed: return Color(red: 0.98, green: 0.55, blue: 0.55)
-        case .skipped: return .white.opacity(0.36)
+        case .skipped: return .white.opacity(0.56)
         }
     }
 }

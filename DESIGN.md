@@ -36,7 +36,7 @@ typography:
     micro: "9.5px"
     caption: "10.5px"
     body: "11.5px"
-    row-title: "12px"
+    row-title: "12.5px"
     expanded-title: "12.5px"
     quota-readout: "11px"
 rounded:
@@ -51,9 +51,9 @@ rounded:
 spacing:
   base: "4px"
   gutter: "12px"
-  row-gap: "5px"
+  row-gap: "1px"
   card-pad-x: "10px"
-  card-pad-y: "6px"
+  card-pad-y: "5px"
   notch-deadzone-pad: "24px"
 components:
   notch-shell:
@@ -66,13 +66,13 @@ components:
     description: "11x9 rounded-pixel animated companion conveying live agent intent at a glance across 5 states plus a serene resting completed mode."
     variants: ["running", "waitingApproval", "completed-celebrating", "completed-calm", "error", "idle"]
   session-row:
-    description: "Single-line compact accordion card pairing left pixel mascot with right native provider badge, recency timestamp, and zero-duplication expanded body."
+    description: "Compact accordion with fixed columns for the pixel companion, native provider icon, name, and recency. Highlight the current selection."
     variants: ["collapsed", "expanded", "attention-amber"]
   action-card:
     description: "High-contrast amber intervention banner for genuine human-in-the-loop questions or blocking tool approvals with keyboard shortcuts."
     variants: ["waiting-human-question", "blocking-permission-approval"]
   task-checklist:
-    description: "Conditional progress well shown strictly when unfinished steps exist, prioritizing active and pending items above completed ones."
+    description: "Inline checklist for unfinished work. Active and pending items come before completed steps."
     variants: ["in-progress-compact", "expanded-all"]
   usage-detail:
     description: "Inline provider switcher with labeled subscription limits, account balances, custom percentages and local token totals."
@@ -94,7 +94,7 @@ NotchPulse serves engineers, designers, and power users running parallel AI agen
 ### Core Experience Principles
 1. **Bezel-First Quietness** — Default collapsed into the black camera housing. Expand smoothly on hover (`65ms` enter / `220ms` leave), via global shortcut (`⌥Space`), or automatically for `10s` on genuine human-input or turn-completion events before folding back unobtrusively.
 2. **First-Person Signal Discipline** — Every pixel inside the expanded drawer earns its keep. If a task checklist is 100% done, hide it; if a question is already highlighted in the action card, never echo it above in gray text; if a session finished 12 hours ago, calm its animation and show truthful recency (`12h前`).
-3. **Playful Precision** — Pair clinical Apple-native dark hardware chrome with a single warm, expressive soul: an 11×9 glowing pixel companion (`PixelMascotView`) backed by crisp, original NES 8-bit chiptune audio cues.
+3. **Playful Precision** — The 11×9 pixel companion and short audio cues convey activity without competing with the text.
 4. **Authentic Brand Identity** — Never invent fake generic icons for connected tools. Load genuine macOS `.app` bundle icons (`NSWorkspace.shared.icon(forFile:)`) for Antigravity, Claude Code, Codex/ChatGPT, DeepSeek Harness, and iTerm2, while reserving the left edge for the unified pixel companion.
 
 ### Brand Mark & App Icon System
@@ -115,15 +115,15 @@ NotchPulse operates exclusively in an OLED-grade dark spectrum tuned to merge se
 | :--- | :--- | :--- |
 | `bezel-black` | `#000000` | Collapsed notch shell fill — visually seamless with physical MacBook camera housing |
 | `obsidian-canvas` | `#0C0D10` | Expanded drawer fill (`rgba(11, 13, 16, 0.985)`) — lifted just enough off `#000000` for recessed inner depth |
-| `surface-row` | `#15171C` | Default session card surface (`rgba(255, 255, 255, 0.026)` over obsidian) |
-| `surface-row-hover` | `#1C1F26` | Hovered or expanded session card surface (`rgba(255, 255, 255, 0.055–0.068)`) |
-| `surface-inset` | `#07080A` | Recessed wells inside expanded cards: task checklist, command preview pill, quota tile (`rgba(0, 0, 0, 0.28–0.42)`) |
+| `surface-row` | `#15171C` | Hover surface on the bare canvas |
+| `surface-row-hover` | `#1C1F26` | Selected session and quota tile surface |
+| `surface-inset` | `#07080A` | Command preview inside the approval banner |
 | `surface-amber-tint` | `#2C220F` | Attention-state card & action banner background |
-| `border-hairline` | `#1B1E24` | Quiet resting 0.75pt–0.85pt borders (`rgba(255, 255, 255, 0.055–0.08)`) |
-| `border-elevated` | `#292D36` | Expanded card & outer expanded shell rim (`rgba(255, 255, 255, 0.11–0.13)`) |
+| `border-hairline` | `#1B1E24` | Quiet dividers and collapsed shell rim |
+| `border-elevated` | `#292D36` | Selected provider tab and outer expanded shell rim |
 | `ink-primary` | `#F5F7FA` | Primary titles, active task text, high-emphasis readouts (`rgba(255, 255, 255, 0.92–0.96)`) |
 | `ink-secondary` | `#B8C0CC` | Collapsed titles, context prompts, labels (`rgba(255, 255, 255, 0.68–0.84)`) |
-| `ink-muted` | `#727A88` | Recency timestamps, reset countdowns, chevrons, struck-through done items (`rgba(255, 255, 255, 0.35–0.45)`) |
+| `ink-muted` | `#727A88` | Secondary decoration and subtle separators |
 
 ### Semantic State Palette
 
@@ -131,7 +131,7 @@ NotchPulse operates exclusively in an OLED-grade dark spectrum tuned to merge se
 | :--- | :--- | :--- |
 | `state-running` | `#5CA8FF` | Active agent work (running mascot, live pulse waveform, in-progress dot) |
 | `state-running-spark` | `#9EE0FF` | Secondary spark pixel highlight during active work |
-| `state-attention` | `#FABD3D` | Genuine human-in-the-loop question or blocking approval (amber rim, waving mascot, `待处理` pill) |
+| `state-attention` | `#FABD3D` | Genuine human-in-the-loop question or blocking approval (amber rim, waving mascot, `待处理` label) |
 | `state-attention-cta` | `#F5C766` | Primary solid CTA fill (`去处理 ↗`, `允许`) paired with `state-attention-ink` (`#1F1705`) for `>10:1` contrast |
 | `state-completed` | `#3DDB8F` | Healthy quota (`>40%`), finished steps, celebratory completion sprite |
 | `state-completed-spark` | `#B8FFD6` | Twinkling celebration stars during the brief post-completion window |
@@ -139,7 +139,7 @@ NotchPulse operates exclusively in an OLED-grade dark spectrum tuned to merge se
 | `state-idle` | `#94A3BD` | Serene standby mascot when no agent is actively running |
 
 ### Provider Brand Accents
-Each provider pill uses its brand color at `20%` background opacity and `96%` label opacity paired with the native app icon:
+The session list pairs native icons with neutral names. Plan badges in the quota view use the provider color as a 20% tint.
 - **Antigravity**: `#4285F4` (Google Blue)
 - **Claude Code**: `#D97757` (Anthropic Terracotta)
 - **Codex**: `#10B981` (OpenAI Emerald)
@@ -147,7 +147,7 @@ Each provider pill uses its brand color at `20%` background opacity and `96%` la
 - **iTerm2**: `#4B5563` (Terminal Slate)
 
 ### Color Rules
-- **The Single-Signal Rule.** Never mix two competing semantic accents inside one card. A waiting session owns the amber register (`#FABD3D` border, badge, mascot, CTA); a running session owns electric blue (`#5CA8FF`); resting completed rows revert to neutral hairline borders (`#1B1E24`) with only a calm emerald mascot.
+- Use amber for questions, blue for active work, and a calm emerald companion for completed sessions. Keep provider names neutral.
 - **The Bezel-Merge Rule.** The collapsed shell fill MUST remain pure `#000000` (never translucent blur or gray) so the software ears melt invisibly into the physical MacBook Pro camera notch.
 - **The Quota Traffic-Light Rule.** Quota percentages and rings shift strictly by remaining headroom: `>40%` uses `state-completed` (`#3DDB8F`), `16%–40%` uses `state-attention` (`#FABD3D`), and `≤15%` uses `state-error` (`#F56166`).
 
@@ -160,7 +160,7 @@ NotchPulse uses native Apple system fonts exclusively (zero bundled web fonts) t
 ### Font Families & Optical Roles
 - **UI Prose (`sans`)**: `SF Pro Text` / `PingFang SC` — session titles, prompts, action copy, settings toggles.
 - **Numeric Readouts (`rounded`)**: `SF Pro Rounded` — top-bar `5h / 7d` quota labels (`10.8pt` Semibold) and percentages (`11pt–12.5pt` Bold) for friendly glanceable warmth.
-- **Technical Telemetry (`mono`)**: `SF Mono` — recency timestamps (`9.8pt`), incomplete task ratios (`9.5pt` Semibold), reset countdowns (`9.8pt`), keycaps (`↵`, `⎋`), and syntax-highlighted shell commands (`11.5pt`).
+- Use SF Mono for reset countdowns, keycaps, and commands. Use tabular digits for timestamps and ratios.
 
 ### Type Scale
 
@@ -170,12 +170,12 @@ NotchPulse uses native Apple system fonts exclusively (zero bundled web fonts) t
 | Timestamp / Metadata / Countdown | `9.8px–10.5px` | Regular / Medium | Mono / Sans | 1 |
 | Quota Readout | `11px` | Bold | Rounded | 1 |
 | Body / Task Item / Command | `11.2px–11.5px` | Regular / Medium | Sans / Mono | 1–2 |
-| Collapsed Row Title | `11.8px` | Medium / Semibold | Sans | 1 |
-| Expanded Row Title | `12.4px` | Semibold | Sans | 2 |
+| Collapsed Row Title | `12.5px` | Medium / Semibold | Sans | 1 |
+| Expanded Row Title | `12.5px` | Semibold | Sans | 2 |
 
 ### Typography Rules
 - **The Recency-Over-Birth Rule.** Every session row timestamp MUST display recency since `updatedAt` (`刚刚`, `3m前`, `2h前`, `1d前`) — or `"运行中"` when actively streaming — never elapsed time since thread creation (`startedAt`), which misleads users into thinking a fresh question is 13 hours old.
-- **The Monospace Telemetry Rule.** All dynamic counters, task ratios, timestamps, and command strings MUST use `.monospaced` (`SF Mono`) so live updates never cause horizontal layout jitter.
+- **The Monospace Telemetry Rule.** Use `.monospacedDigit()` for counters, ratios, and timestamps to keep number widths steady. Use `SF Mono` for commands.
 
 ---
 
@@ -195,7 +195,7 @@ NotchPulse queries `NSScreen.safeAreaInsets` and `auxiliaryTopLeftArea` / `auxil
   - Total width: `max(560pt, hardwareNotchWidth + 368pt)` (`560pt` on 14" MBP; `520pt` on external displays)
   - Total height: **100% intrinsic SwiftUI layout** — never hardcoded or manually clipped. `GeometryReader` reports the rendered bounding box back to `NotchWindowController` only for hit-testing and panel bounds.
   - Horizontal outer inset: `14pt` top-flare padding + `12pt` card gutter (`26pt` visual margin from flare edge).
-  - Session row stack spacing: `4.5pt–5pt`, up to `8` visible sessions. Keep the selected event in the slice. Scroll long content below the active approval banner.
+  - Session rows have a minimum height of `32pt` and a `1pt` gap. Show up to `8` sessions. Keep the selected event in the slice. Scroll long content below the active approval banner.
 
 ### Layout Rules
 - **The Physical Dead-Zone Rule.** The top bar inside the expanded drawer MUST split into `[Left Wing | Dead-Zone | Right Wing]` with `deadZoneWidth = hardwareNotchWidth + 24pt` (`209pt` on 14" MBP) and `barHeight = max(32pt, hardwareNotchHeight)`. Zero interactive buttons, icons, or text may ever cross the camera exclusion zone.
@@ -214,15 +214,14 @@ Because NotchPulse floats above every macOS application window (`NSPanel.Level.s
    - Collapsed ears: `0 2px 6px rgba(0, 0, 0, 0.30)` — tight anchor under the menu bar.
    - Expanded drawer: `0 10px 24px rgba(0, 0, 0, 0.60)` — deep floating separation over bright windows.
 3. **Drawer Shell (`#0C0D10`, 98.5% opacity)** with `1.0pt` state-reactive rim stroke (`border-elevated` at rest; `state-attention` at `48%` when waiting).
-4. **Session Accordion Card (`#15171C` / `#1C1F26`)** with `0.75pt–1.0pt` hairline stroke.
-5. **Recessed Inner Wells (`#07080A`)** for active task checklists, command previews, and usage tiles — darker than the card to visually nest supporting detail without adding clutter.
-6. **Elevated Attention Banner (`#2C220F` linear gradient + `#FABD3D` 45% stroke)** — highest visual priority inside an expanded card.
+4. **Session rows** share the bare canvas at rest. Hover uses `#15171C` and selection uses `#1C1F26`. Align details and the inline task checklist with the title.
+5. **Attention** uses one amber surface. An active tool approval owns the banner above the list. Keep its selected session on the neutral surface.
 
 ### Motion & Acoustic Choreography
-- **Shell Expand / Collapse**: SwiftUI spring `(response: 0.30, dampingFraction: 0.84)` — snappy hardware feel without rubbery overshoot.
-- **Accordion & Subview Switch**: SwiftUI spring `(response: 0.28, dampingFraction: 0.86)`.
+- The shell uses `.smooth(duration: 0.26)` anchored to the screen edge. Let the bezel open for 110 ms before fading in the content over 120 ms. Fade out the drawer content over 70 ms on collapse. A pending approval bypasses this delay.
+- Accordion and page changes settle in 200 ms. Hover feedback takes 120 ms. Respect Reduce Motion for the shell, companions, and waveform.
 - **Hover Hysteresis**: `65ms` expand delay (prevents accidental triggers when sweeping to the menu bar) and `220ms` collapse delay (forgiving diagonal cursor exits).
-- **10-Second Auto-Expand Cycle**: Triggered solely by genuine waiting-for-human or turn-completion `eventToken` transitions. Renders a `2pt` bottom progress hairline (`#FABD3D → #5CA8FF` for attention; `#3DDB8F → #5CA8FF` for completion) that pauses immediately if the pointer enters the drawer and cleanly refolds once the countdown expires.
+- The 10-second peek starts one timer. A local timeline drives the 2pt countdown line, amber for attention and green for completion. Entering the drawer cancels the countdown.
 - **Audio Priority & Non-Overlap**: Default sound pack `"街机"` uses pre-rendered original NES 8-bit chiptune WAVs played via `/usr/bin/afplay` with macOS App Nap disabled. Hover-expand chimes never interrupt or overlap high-priority completion or attention jingles.
 
 ---
@@ -237,12 +236,12 @@ NotchPulse's signature silhouette attaches flush to the top screen edge (`y = 0`
 ### Concentric Corner Radius Ladder
 Inner components step down concentrically to maintain consistent optical thickness:
 - Expanded outer shell: `20pt`
-- Session accordion card & usage panel: `10pt`
+- Selected session: `10pt`
 - Attention / approval banner: `9pt`
-- Recessed task list & quota tile: `8pt`
+- Provider tab and quota tile: `8pt`
 - Primary action buttons & command pill: `7pt`
 - Top-bar icon button active pill: `6pt`
-- Source badges, status pills & task ratios: `4.5pt`
+- Plan badge and quota mode control: `4.5pt`
 - Native provider app icons: `size × 0.22` continuous squircle
 
 ---
@@ -263,23 +262,18 @@ An 11×9 rounded-pixel matrix rendered in SwiftUI `Canvas` with `0.24s` frame ca
 - **Idle** (`#94A3BD`): Calm breathing posture with an occasional 14-tick blink.
 
 ### 3. Session Accordion Row (`SessionAccordionRowView`)
-- **Collapsed Row** (`padding: 10pt H / 6pt V`):
-  `[PixelMascot 20pt] [Title (1 line)] [Spacer] [Optional 待处理] [Optional Incomplete Ratio (only if unfinishedCount > 0)] [Provider Badge (Native Icon + Name)] [Recency Timestamp] [Hover Jump ↗] [Chevron ›]`
-- **Expanded Card**:
-  - Header title expands gracefully to up to 2 lines (showing the untruncated prompt text if title was derived from the prompt).
-  - **Zero-Duplication Body**:
-    1. Context prompt (`你: ...`) renders **only** if semantically distinct from the header title.
-    2. Status action line (`currentAction`) renders **only** when neither `ApprovalBannerView` nor `waitingHumanCard` is shown.
-    3. Header `[↗]` jump button hides when `waitingHumanCard` or `ApprovalBannerView` already presents a prominent CTA.
-    4. `TaskListView` renders **only** when `session.unfinishedCount > 0`.
-    5. When a user manually expands a fully completed session with no pending tasks or approvals, a crisp 1-line completion summary + subtle `打开 [App] ↗` button keeps the drawer purposeful and compact.
+- Keep the 20pt companion, title, and trailing columns in the same positions across hover and selection. Animate the companion on hover, selection, or a request for input. Other rows use a still frame.
+- Reserve 26pt for the jump shortcut and 148pt for the native icon, provider name, recency, and chevron. Progress, secondary labels, and alerts precede the shortcut. The jump button and disclosure button have separate hit targets.
+- A title takes one line at rest and up to two on expansion. Expand a prompt-derived title in place. Preserve distinct prompts even when the first words match.
+- Put details 38pt from the leading edge. Show a question once with a single `去处理` button. Hide the redundant jump button and action when the question or approval provides them.
+- Display a completion summary only when the completed session has no other visible details. Omit empty detail sections.
 
 ### 4. Conditional Task Checklist (`TaskListView`)
 - Shown **strictly** while `session.unfinishedCount > 0`.
-- Orders steps by urgency (`inProgress` → `failed` → `pending` → `done` → `skipped`) before capping the default slice to `4` rows, ensuring active and remaining work is **never** hidden behind `... +N 更多任务`.
+- Orders steps by urgency (`inProgress` → `failed` → `pending` → `done` → `skipped`) before capping the default slice to `4` rows. The expand control shows the remaining count.
 - Header formats only non-zero counters (e.g., `任务进度 3/5 · 1 进行中 · 1 待处理`), never `0 进行中, 0 待处理`.
 
-### 5. Attention & Approval Cards (`waitingHumanCard` & `ApprovalBannerView`)
+### 5. Attention & Approval Cards (`waitingPrompt` & `ApprovalBannerView`)
 - Triggered strictly by authentic user-input signals (`ask_question`, `RequestFeedback: true`, `WAITING_FOR_USER`, trailing question mark, Claude `PermissionRequest` / `AskUserQuestion`, Codex input/approval). Never fires on auto-approved Turbo shell commands.
 - Show one current approval above the scrolling list. Preserve the active request when others arrive. Show the session, tool and full operation, with a scroll affordance for long commands.
 - Hover and automatic peeks preserve focus. Use ⌥Space to focus the panel. Only the visible current approval accepts unmodified, non-repeating `↵` (Allow), `⎋` (Deny) or `←/→` (paginate). Suspend these bindings in settings and quota details.
@@ -290,7 +284,7 @@ An 11×9 rounded-pixel matrix rendered in SwiftUI `Canvas` with `0.24s` frame ca
 ## Do's and Don'ts
 
 ### Do
-- **The Hide-Done-Tasks Rule.** Do hide both the expanded `TaskListView` and the collapsed `N/N` ratio pill as soon as `unfinishedCount == 0`.
+- **The Hide-Done-Tasks Rule.** Do hide both the expanded `TaskListView` and the collapsed `N/N` ratio as soon as `unfinishedCount == 0`.
 - **The Zero-Duplication Rule.** Do suppress duplicate `promptPreview`, duplicate `currentAction`, duplicate header `[↗]` jump icons, and redundant top `activePeekEvent` banners whenever the exact same session card is already open below.
 - **The Quiet-After-Celebration Rule.** Do transition completed sessions from lively emerald stars to a calm resting smile after 5 minutes (and return collapsed notch ears to serene `.idle` after 25 seconds), so motion always signifies live urgency.
 - **Do** use native `NSWorkspace.shared.icon(forFile:)` app icons for Antigravity, Claude Code, Codex/ChatGPT, DeepSeek Harness, and iTerm2, with crisp vector fallbacks if uninstalled.

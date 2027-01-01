@@ -7,6 +7,7 @@ import SwiftUI
 struct TopBarView: View {
     @EnvironmentObject var state: AppState
     var onCollapse: () -> Void
+    @State private var hoveringQuota = false
 
     private var eligibleProviders: [AgentSource] {
         state.carouselQuotaProviders
@@ -52,16 +53,14 @@ struct TopBarView: View {
 
             Button {
                 if state.soundEnabled { SoundService.shared.playClick() }
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    if !state.showUsageDetail {
-                        state.selectedQuotaProvider = currentQuota.provider
-                    }
-                    state.showUsageDetail.toggle()
-                    if state.showUsageDetail {
-                        state.showSettings = false
-                        if state.quotaAccess(for: currentQuota.provider).canRefresh && !state.isRefreshingQuota {
-                            state.onRequestQuotaRefresh?()
-                        }
+                if !state.showUsageDetail {
+                    state.selectedQuotaProvider = currentQuota.provider
+                }
+                state.showUsageDetail.toggle()
+                if state.showUsageDetail {
+                    state.showSettings = false
+                    if state.quotaAccess(for: currentQuota.provider).canRefresh && !state.isRefreshingQuota {
+                        state.onRequestQuotaRefresh?()
                     }
                 }
             } label: {
@@ -79,12 +78,7 @@ struct TopBarView: View {
                         compactQuotaSegment(currentQuota.longWindow, showReset: !state.hasHardwareNotch)
                     }
                     .id(currentQuota.provider)
-                    .transition(
-                        .asymmetric(
-                            insertion: .move(edge: .bottom).combined(with: .opacity),
-                            removal: .move(edge: .top).combined(with: .opacity)
-                        )
-                    )
+                    .transition(.opacity)
 
                     if eligible.count > 1, eligible.contains(currentQuota.provider), !state.showUsageDetail {
                         HStack(spacing: 2.5) {
@@ -101,24 +95,26 @@ struct TopBarView: View {
                         .padding(.leading, 1)
                     }
                 }
-                .animation(.easeInOut(duration: 0.32), value: currentQuota.provider)
+                .animation(.easeOut(duration: 0.18), value: currentQuota.provider)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(state.showUsageDetail ? Color.white.opacity(0.11) : Color.clear)
+                        .fill(Color.white.opacity(state.showUsageDetail ? 0.11 : (hoveringQuota ? 0.07 : 0)))
                 )
                 .clipped()
             }
             .buttonStyle(.plain)
             .onHover { hovering in
+                hoveringQuota = hovering
                 state.isHoveringQuotaCarousel = hovering
             }
             .onDisappear {
                 state.isHoveringQuotaCarousel = false
             }
             .padding(.leading, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .clipped()
             .lineLimit(1)
             .accessibilityLabel(quotaTooltip)
             .help(quotaTooltip)
@@ -145,6 +141,7 @@ struct TopBarView: View {
                 iconButton(
                     systemName: state.isPinned ? "pin.fill" : "pin",
                     active: state.isPinned,
+                    activeTint: Color(hex: 0x9ED0FF),
                     helpText: state.isPinned ? "取消固定（移出自动收起）" : "固定展开状态"
                 ) {
                     if state.soundEnabled { SoundService.shared.playClick() }
@@ -157,11 +154,9 @@ struct TopBarView: View {
                     helpText: "设置与监听源"
                 ) {
                     if state.soundEnabled { SoundService.shared.playClick() }
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        state.showSettings.toggle()
-                        if state.showSettings {
-                            state.showUsageDetail = false
-                        }
+                    state.showSettings.toggle()
+                    if state.showSettings {
+                        state.showUsageDetail = false
                     }
                 }
 
@@ -174,7 +169,7 @@ struct TopBarView: View {
                 }
             }
             .padding(.trailing, 10)
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
         }
         .frame(height: barHeight)
     }
@@ -193,13 +188,14 @@ struct TopBarView: View {
 
             Text(valueStr)
                 .font(.system(size: 11, weight: .bold, design: .rounded))
+                .monospacedDigit()
                 .foregroundColor(quotaColor(window))
                 .lineLimit(1)
 
-            if showReset && !window.resetCountdown.isEmpty {
+            if showReset && !window.resetCountdown.isEmpty && window.resetCountdown != "未知" {
                 Text(window.resetCountdown)
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.40))
+                    .foregroundColor(.white.opacity(0.6))
                     .lineLimit(1)
             }
         }

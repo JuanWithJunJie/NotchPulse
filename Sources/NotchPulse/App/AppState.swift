@@ -39,8 +39,8 @@ final class AppState: ObservableObject {
     @Published var isRefreshingQuota: Bool = false
     @Published var expandAllTasks: Bool = false
 
-    // Auto-expand 10s countdown progress (1.0 -> 0.0 when active, nil when idle/hovered)
-    @Published var autoCollapseProgress: Double? = nil
+    // Only publish the start and cancellation. The hairline owns intermediate frames.
+    @Published var autoCollapseInterval: DateInterval?
 
     // Persisted Preferences
     @Published var soundEnabled: Bool {
