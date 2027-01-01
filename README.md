@@ -1,57 +1,106 @@
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/notchpulse-logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="brand/notchpulse-logo.svg" />
-    <img alt="NotchPulse — MacBook Notch AI Companion" src="brand/notchpulse-logo.svg" width="440" />
-  </picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/midnight.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/art/sunset.svg" />
+  <img src="docs/art/sunset.svg" width="100%" alt="NotchPulse — a rice ball companion flags a request in the MacBook notch" />
+</picture>
 
-  <p><strong>A native, zero-dependency macOS notch HUD for monitoring all your AI coding agents in one glance.</strong></p>
+[简体中文](README.zh-CN.md) · **[Get for macOS](https://github.com/JuanWithJunJie/NotchPulse/releases/latest)** · [Hooks](#claude-code-synchronous-approval-hooks) · [API](#local-http-api)
 
-  <p>
-    <a href="README.md"><strong>English</strong></a> ·
-    <a href="README.zh-CN.md">简体中文</a> ·
-    <a href="DESIGN.md">Design Spec</a> ·
-    <a href="https://github.com/JuanWithJunJie/NotchPulse/releases">Releases</a>
-  </p>
+**NotchPulse** shows which coding session needs you without pulling you out of your editor. A pixel companion sits beside the MacBook camera. On an external display, it moves to the top center.
 
-  <p>
-    <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14.0%2B-111318?style=flat-square&logo=apple&logoColor=white" />
-    <img alt="Swift 5.9" src="https://img.shields.io/badge/Swift-5.9-F05138?style=flat-square&logo=swift&logoColor=white" />
-    <img alt="Zero Dependencies" src="https://img.shields.io/badge/Dependencies-Zero-10A37F?style=flat-square" />
-    <img alt="MIT License" src="https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square" />
-  </p>
-</div>
+When a task finishes or an agent asks a question, the panel opens for **10 seconds**. Your current app keeps keyboard focus. Press **⌥ Space** to bring the panel back.
 
----
+## Quick start
 
-## Why NotchPulse?
+1. [Download the macOS build](https://github.com/JuanWithJunJie/NotchPulse/releases/latest) or [build from source](#build-from-source) on macOS 14 or later. Read the [signing notes](#download-the-app) before opening a release.
+2. Open NotchPulse and choose the sessions to monitor in **Settings → Sources**. For local data only, turn off every account sync switch, including Antigravity.
+3. Open **Settings → General → 效果预览** to try the animations and sounds before starting a coding session.
 
-Running multiple AI coding sessions across **Antigravity**, **Claude Code**, **Codex**, **DeepSeek Harness**, and **iTerm2** means constantly Alt-Tabbing to check who is still thinking, who finished, and who is silently waiting for your confirmation.
+This guide covers `main`. A packaged release may have fewer companions, settings or integrations.
 
-**NotchPulse** turns your MacBook notch into a calm, hardware-native status island:
-- **Invisible until it matters** — Stays tucked around the camera notch with a pixel companion and activity indicator. Expand to see `5h / 7d` usage.
-- **Auto-peek when you're needed** — Smoothly expands for 10 seconds when an agent asks a question, requests tool approval, or completes a turn, then quietly folds back if untouched.
-- **100% Native & Zero Dependencies** — Built purely with Swift, SwiftUI, AppKit (`NSPanel`), `SQLite3`, `Network`, and native macOS audio tools. No Electron, no external Swift packages, minimal memory footprint.
+## Try a local event
 
-## Supported Agents & Integrations
+With the current build running, send a test result from Terminal. You can do this before connecting an agent.
 
-| Source | Detection Method | Capabilities |
-| :--- | :--- | :--- |
-| **Antigravity** | Local transcripts, `annotations/*.pbtxt`, `conversation_summaries.db`, `agy usage --json` | Real sidebar titles, live step checklists, confirmation detection, official `5h / 7d` quota sync |
-| **Claude Code** | `~/.claude/projects/*/*.jsonl`, Claude Desktop sessions, local Hook bridge (`:17890`) | Live task lists (`TodoWrite` / `TaskCreate`), synchronous `PermissionRequest` Allow/Deny in the notch, API error state |
-| **Codex** | `~/.codex/sessions/**/*.jsonl[.zst]` + `state_5.sqlite` & `thread_history_1.sqlite` | Official thread names, live plans, approval & input prompts, smart VS Code / Desktop / iTerm2 jump |
-| **DeepSeek Harness** | `~/.dsh/sessions/*/*/session.v4.jsonl.zstd` + `session_projcache` (+ legacy `~/.deepseek`) | Live streaming turns, todo checklists, user questions & action cards, one-click app jump |
-| **iTerm2** | Apple Events session inspection | Active coding tab status and pane selection by session ID, terminal device or unique title |
-| **Custom Agents / Scripts** | Local HTTP API (`127.0.0.1:17890`) | Push sessions, tasks and approvals to `/api/event` and usage to `/api/quota` |
+```bash
+curl -fsS http://127.0.0.1:17890/health
+curl -fsS http://127.0.0.1:17890/api/event \
+  -H 'Content-Type: application/json' \
+  -d '{"id":"demo-tests","source":"Webhook","title":"Unit tests","state":"completed"}'
+```
+
+Look for **Unit tests** in the panel. To clear that row, send the same ID with `"closed":true`.
 
 ## Highlights
 
-- **Hardware-Aware Notch Geometry**: Automatically docks flush to the MacBook Pro / Air physical notch (avoiding camera occlusion) and centers cleanly at the top edge on external displays.
-- **Pixel companions** can be changed in Settings → 像素伙伴. Pick 饭团课长 (default), 气鼓河豚, 八爪码农 or 暴走萝卜 and preview five states. The choice persists independently of sound settings. Reduce Motion keeps the key pose.
-- **Clutter-Free Accordion Rows**: Single-line compact rows showing authentic macOS app icons (via `NSWorkspace`), smart recency (`运行中` / `刚刚` / `3m前`), and automatic hiding of already-completed checklists.
-- **Sound and motion** can be previewed together in Settings → General → 效果预览. The new 琉璃 theme is the default when no choice is saved. 街机, 灵动, 竹韵 and 微触 remain available. Turn on 仅重要提醒 to restrict automatic sounds to completions and requests for input. Mute keeps the visual preview available.
-- **Three surprises** are hidden in the Settings preview and the empty list. Click the character three times for a heart, a star and its own special move. 琉璃 and 街机 pair each character with a distinct short sound.
-- **One-Click Jump & Pin**: Focus the client app or a matching iTerm2 tab and pin the HUD. Use the menu bar or ⌥Space to toggle it.
+- **Find the right window.** Select a session to return to its app or iTerm2 pane. Pin the panel to follow a running task. Completed checklists collapse automatically.
+- **Choose a companion.** In **Settings → 像素伙伴**, try 饭团课长, 气鼓河豚, 八爪码农 or 暴走萝卜. Each has poses for running, waiting, completed, error and idle. Reduce Motion keeps the key pose.
+- **Choose what makes a sound.** 琉璃 is the default. Try 街机, 灵动, 竹韵 or 微触, enable 仅重要提醒 for completions and requests, or mute audio and keep the visual cues.
+- **Find the easter eggs.** Click the character three times in the preview or empty list. Watch for a heart, a star and a move unique to each companion.
+
+The app uses SwiftUI and AppKit, with no external Swift packages.
+
+## Supported Agents & Integrations
+
+| Source | What you can do |
+| --- | --- |
+| **Antigravity** | Follow conversation titles, task lists, confirmations and account usage. |
+| **Claude Code** | See task updates and API errors. With hooks enabled, allow or deny tool requests in the notch. |
+| **Codex** | Read thread titles, plans and requests for input or approval. Jump back to the client. |
+| **DeepSeek Harness** | Follow streaming turns, checklists and action cards. Jump to the app. |
+| **iTerm2** | Find a pane by session ID, terminal device or unique title. |
+| **Custom scripts** | Send sessions and approvals to `/api/event` and usage to `/api/quota`. |
+
+<details>
+<summary>Data sources and file paths</summary>
+
+- **Antigravity** · Local transcripts, `annotations/*.pbtxt`, `conversation_summaries.db`, `agy usage --json`
+- **Claude Code** · `~/.claude/projects/*/*.jsonl`, Claude Desktop sessions, local Hook bridge (`:17890`)
+- **Codex** · `~/.codex/sessions/**/*.jsonl[.zst]` + `state_5.sqlite` & `thread_history_1.sqlite`
+- **DeepSeek Harness** · `~/.dsh/sessions/*/*/session.v4.jsonl.zstd` + `session_projcache` (+ legacy `~/.deepseek`)
+- **iTerm2** · Apple Events session inspection
+- **Custom scripts** · Local HTTP API (`127.0.0.1:17890`)
+
+</details>
+
+## Installation
+
+### Download the app
+
+1. Download the latest `NotchPulse-v*.zip` from [GitHub Releases](https://github.com/JuanWithJunJie/NotchPulse/releases).
+2. Unzip and move `NotchPulse.app` into `/Applications`.
+3. Release builds are ad-hoc signed and have no Apple notarization. Verify the download source before opening. See [Apple’s guidance](https://support.apple.com/en-us/102445) if macOS displays a warning.
+
+### Build from source
+
+You need macOS 14.0+ and Xcode Command Line Tools (`swift` 5.9+).
+*If needed, install `zstd` via `brew install zstd` if you use DeepSeek Harness 0.2.x or compressed Codex `.zst` logs.*
+
+```bash
+git clone https://github.com/JuanWithJunJie/NotchPulse.git
+cd NotchPulse
+swift test
+./scripts/build-app.sh
+open dist/NotchPulse.app
+```
+
+The build verifies the signature and leaves existing installations untouched. Use `./scripts/build-app.sh --install` for a first install. To upgrade, quit the running app and replace it in Finder. Copy the hook configuration **after** moving the app to its final location.
+
+For a development build, run the app directly.
+
+```bash
+swift run
+```
+
+## Claude Code Synchronous Approval Hooks
+
+To answer a Claude Code `PermissionRequest` in the notch, set up the bridge after moving the app to its final location.
+
+1. Open **Settings** in NotchPulse.
+2. Click **Copy Claude Code Hooks Config**.
+3. Merge the copied `hooks` JSON into `~/.claude/settings.json`.
+
+The bundled script forwards events to `/api/claude-hook`. Automatic expansion and hover leave keyboard focus with your current app. Click a decision, or focus the visible approval with ⌥Space. Use ←/→ to switch requests, Return to allow and Escape to deny. Settings and usage details suspend approval shortcuts. The HUD folds after 10 seconds, while pending synchronous requests wait up to 120 seconds before denial. If the bridge is offline the script emits no decision. Claude Code handles the request through its own permission flow. See the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks#permissionrequest).
 
 ## Sessions and usage
 
@@ -72,49 +121,9 @@ Enabled providers refresh about every 90 seconds and on demand. Local fallback d
 
 Jump uses a verified client link or an iTerm2 pane identifier when available. Some desktop clients need Accessibility permission, available from General settings. An unverified client or an ambiguous target can limit navigation to app activation or prevent the jump.
 
-## Installation
-
-### Option 1: Download Pre-Built App (Recommended)
-
-1. Download the latest `NotchPulse-v*.zip` from [GitHub Releases](https://github.com/JuanWithJunJie/NotchPulse/releases).
-2. Unzip and move `NotchPulse.app` into `/Applications`.
-3. Release builds are ad-hoc signed and have no Apple notarization. Verify the download source before opening. See [Apple’s guidance](https://support.apple.com/en-us/102445) if macOS displays a warning.
-
-The downloadable release may predate these changes. Build this branch to try the current behavior.
-
-### Option 2: Build from Source
-
-**Requirements** include macOS 14.0+ and Xcode Command Line Tools (`swift` 5.9+).
-*(Optional: install `zstd` via `brew install zstd` if you use DeepSeek Harness 0.2.x or compressed Codex `.zst` logs.)*
-
-```bash
-git clone https://github.com/JuanWithJunJie/NotchPulse.git
-cd NotchPulse
-swift test
-./scripts/build-app.sh
-open dist/NotchPulse.app
-```
-
-The build verifies the signature and leaves existing installations untouched. Use `./scripts/build-app.sh --install` for a first install. To upgrade, quit the running app and replace it in Finder. Copy the hook configuration **after** moving the app to its final location.
-
-To run without bundling, use
-```bash
-swift run
-```
-
-## Claude Code Synchronous Approval Hooks
-
-NotchPulse can intercept Claude Code `PermissionRequest` prompts so you can click **Allow / Deny** directly in the notch without switching windows:
-
-1. Open NotchPulse → click the ⚙️ **Settings** button in the top-right bar.
-2. Click **Copy Claude Code Hooks Config**.
-3. Merge the copied `hooks` JSON into `~/.claude/settings.json`.
-
-The bundled script forwards events to `/api/claude-hook`. Automatic expansion and hover leave keyboard focus with your current app. Click a decision, or focus the visible approval with ⌥Space. Use ←/→ to switch requests, Return to allow and Escape to deny. Settings and usage details suspend approval shortcuts. The HUD folds after 10 seconds, while pending synchronous requests wait up to 120 seconds before denial. If the bridge is offline the script emits no decision. Claude Code handles the request through its own permission flow. See the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks#permissionrequest).
-
 ## Local HTTP API
 
-NotchPulse listens on `127.0.0.1:17890` (loopback-only):
+The listener uses `127.0.0.1:17890`. Local clients can read status and send events without authentication. Keep this port private.
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
@@ -131,7 +140,7 @@ Use a native HTTP client with a loopback Host header. POST requests require fixe
 - Send **used** percentages such as `{"percent5h":20,"percent7d":45,"provider":"Codex"}` to `/api/quota`. Both must be integers from 0 through 100. The custom snapshot stays until the same provider refreshes successfully or the app restarts. The default provider is Webhook.
 - Send `{"id":"custom-build-1","closed":true}` to `/api/event` to remove a session and deny its outstanding approvals. The `state` aliases are `closed`, `ended`, `session_end`, `sessionend` and `terminated`. Claude's `Stop` completes a turn. `SessionEnd` removes the session.
 
-To submit a build, run
+To display a build that is already running, send this event.
 ```bash
 curl -X POST http://127.0.0.1:17890/api/event \
   -H "Content-Type: application/json" \
@@ -180,3 +189,7 @@ See the [review and acceptance checks (Chinese)](docs/review.zh-CN.md) for test 
 ## License
 
 Released under the [MIT License](LICENSE). Copyright © 2026 [JuanWithJunJie](https://github.com/JuanWithJunJie).
+
+---
+
+[Jero](https://github.com/JuanWithJunJie) · [Design](DESIGN.md) · For a second opinion on a patch, try [multi-agent-dev](https://github.com/JuanWithJunJie/multi-agent-dev).

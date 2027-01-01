@@ -1,57 +1,106 @@
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/notchpulse-logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="brand/notchpulse-logo.svg" />
-    <img alt="NotchPulse — MacBook 刘海 AI 状态岛" src="brand/notchpulse-logo.svg" width="440" />
-  </picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/midnight.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/art/sunset.svg" />
+  <img src="docs/art/sunset.svg" width="100%" alt="NotchPulse · 刘海里的饭团伙伴举起提醒" />
+</picture>
 
-  <p><strong>原生、零第三方依赖的 macOS 刘海悬浮状态岛，一眼掌控你的全部 AI Coding Agent。</strong></p>
+[English](README.md) · **[下载应用](https://github.com/JuanWithJunJie/NotchPulse/releases/latest)** · [同步审批](#接入-claude-code-同步审批-hooks) · [API](#本地-http-api)
 
-  <p>
-    <a href="README.md">English</a> ·
-    <a href="README.zh-CN.md"><strong>简体中文</strong></a> ·
-    <a href="DESIGN.md">设计规范</a> ·
-    <a href="https://github.com/JuanWithJunJie/NotchPulse/releases">版本下载</a>
-  </p>
+**NotchPulse** 把编程助手的状态放在 MacBook 刘海旁。外接显示器上，像素伙伴会出现在屏幕顶部中央。
 
-  <p>
-    <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14.0%2B-111318?style=flat-square&logo=apple&logoColor=white" />
-    <img alt="Swift 5.9" src="https://img.shields.io/badge/Swift-5.9-F05138?style=flat-square&logo=swift&logoColor=white" />
-    <img alt="零第三方依赖" src="https://img.shields.io/badge/%E7%AC%AC%E4%B8%89%E6%96%B9%E4%BE%9D%E8%B5%96-0-10A37F?style=flat-square" />
-    <img alt="MIT 开源协议" src="https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square" />
-  </p>
-</div>
+任务完成、需要输入或等待审批时，面板自动展开 **10 秒**，键盘焦点仍留在编辑器里。错过了提醒，按 **⌥ Space** 就能再看一眼。
 
----
+## 快速开始
 
-## 为什么做 NotchPulse？
+1. 在 macOS 14 或更高版本上，[下载安装包](https://github.com/JuanWithJunJie/NotchPulse/releases/latest)或[从源码编译](#从源码编译)。首次打开前请阅读[签名说明](#下载应用)。
+2. 打开「设置 → 监听源」，勾选你使用的客户端。如果只想读取本地数据，关闭所有联网同步开关，包括默认开启的 Antigravity。
+3. 进入「设置 → 通用 → 效果预览」，先听听完成提示音，看看伙伴收到审批请求时的动作。
 
-当你同时开着 **Antigravity**、**Claude Code**、**Codex**、**DeepSeek Harness** 和 **iTerm2** 跑多个 AI 任务时，最打断心流的事情就是不停切窗口确认：谁还在思考？谁已经写完？谁正卡在问询或审批上等你点头？
+本文介绍 `main` 分支。发布包中的伙伴、设置和集成选项可能较少。
 
-**NotchPulse** 把 MacBook 顶部的物理刘海变成克制、顺滑的原生 AI 状态岛：
-- **平时安静贴合刘海**：默认收缩在刘海两侧，展示像素伙伴和活动状态，展开后可查看 `5h / 7d` 用量；
-- **需要你时自动弹出 10 秒**：当某个 Agent 提出问询、等待审批或刚完成任务时，状态岛自动展开并播放提示音；如果你手头忙着没理它，10 秒后自动收回；
-- **100% 原生零依赖**：纯 Swift + SwiftUI + AppKit (`NSPanel`) + `SQLite3` + `Network` + macOS 原生音频工具 编写，无 Electron、无第三方 Swift 包、资源占用极低。
+## 试发一条本地通知
 
-## 支持的五大监控源
+启动当前分支构建的应用，在终端里执行下面两条命令。即使还没连接编程助手，也可以测试。
 
-| 监控源 | 数据采集方式 | 核心能力 |
-| :--- | :--- | :--- |
-| **Antigravity** | 本地 `transcript.jsonl`、`annotations/*.pbtxt`、`conversation_summaries.db` 与 `agy usage --json` | 实时同步侧边栏真实标题、步骤清单、问询确认检测、官方 `5h / 7d` 额度同步 |
-| **Claude Code** | `~/.claude/projects/*/*.jsonl`、Claude Desktop 会话与本地 Hook 桥接（`:17890`） | 任务清单同步（`TodoWrite` / `TaskCreate`）、刘海内直接 **允许 / 拒绝** 同步审批、API 错误态识别 |
-| **Codex** | `~/.codex/sessions/**/*.jsonl[.zst]` + `state_5.sqlite` & `thread_history_1.sqlite` | 同步官方会话名、执行计划、审批与输入请求、按来源智能跳转 VS Code / Desktop / iTerm2 |
-| **DeepSeek Harness** | `~/.dsh/sessions/*/*/session.v4.jsonl.zstd` + `session_projcache`（兼容旧版 `~/.deepseek`） | 实时流式轮次监控、Todo 清单、问询与待确认操作卡片、一键跳转应用 |
-| **iTerm2** | Apple Events 终端会话读取 | 活跃开发 Tab 状态追踪 + 按会话 ID、终端设备或唯一标题定位窗格 |
-| **自定义 Webhook** | 本地 HTTP API（`127.0.0.1:17890`） | 任意脚本或自建 Agent 均可通过 `POST /api/event` 推送会话与任务进度 |
+```bash
+curl -fsS http://127.0.0.1:17890/health
+curl -fsS http://127.0.0.1:17890/api/event \
+  -H 'Content-Type: application/json' \
+  -d '{"id":"demo-tests","source":"Webhook","title":"Unit tests","state":"completed"}'
+```
+
+展开面板，找到 **Unit tests**。要移除这条记录，用同一个 ID 再发送一次请求，并将 `closed` 设为 `true`。
 
 ## 核心特性
 
-- **物理刘海自适应布局**：自动避让 MacBook 刘海遮挡区域（外接显示器自动居中顶部），跨桌面 Space 与全屏应用悬浮可见。
-- **像素伙伴**可在「设置 → 像素伙伴」中切换。默认是饭团课长，还可选气鼓河豚、八爪码农、暴走萝卜。选择后自动保存，可以预览运行、待处理、完成、报错、空闲五种状态。开启系统的「减少动态效果」后只显示关键姿势。
-- **高信噪比手风琴列表**：一行一会话，右侧展示系统真实 App 图标（`NSWorkspace`）与诚实的相对活跃时间（`运行中` / `刚刚` / `3m前`）；所有步骤完成后自动隐藏冗余清单。
-- **声音与动作**可在「设置 → 通用 → 效果预览」中一起试听。未选过主题时默认使用「琉璃」，也可选择「街机」「灵动」「竹韵」「微触」。打开「仅重要提醒」后，只有任务完成和需要处理的事件会自动发声。静音时仍能预览动作。
-- **小彩蛋**藏在设置预览和空列表里的像素伙伴身上。点三次依次触发爱心、流星和角色专属动作。「琉璃」和「街机」会随角色变化，分别有盖章、气泡、按键和鞋底音效。
-- **一键跳转与固定**：支持一键聚焦对应客户端或 iTerm2 Tab，支持固定展开，可通过菜单栏或 ⌥Space 切换收放。
+- **回到对应窗口。** 点会话可切换到客户端或对应的 iTerm2 窗格。追踪长任务时可以固定面板，步骤全部完成后清单自动收起。
+- **选一位像素伙伴。** 「设置 → 像素伙伴」里有饭团课长、气鼓河豚、八爪码农和暴走萝卜。每位都有运行、待处理、完成、报错和空闲五种姿势。系统开启「减少动态效果」后保留关键姿势。
+- **决定哪些事值得响一声。** 默认音效是「琉璃」，也能选「街机」「灵动」「竹韵」或「微触」。打开「仅重要提醒」后，只有任务完成或需要你处理时才响。静音时仍能看动作。
+- **找彩蛋。** 在预览或空列表里点三次伙伴，依次触发爱心、流星和角色专属动作。
+
+应用使用 SwiftUI 和 AppKit 实现，无第三方 Swift 包依赖。
+
+## 支持的来源
+
+| 来源 | 可查看或执行的操作 |
+| --- | --- |
+| **Antigravity** | 查看对话标题、任务清单、确认请求和官方额度。 |
+| **Claude Code** | 跟踪任务和 API 错误。接入 Hooks 后可在刘海里允许或拒绝工具请求。 |
+| **Codex** | 查看会话标题、计划、输入和审批请求，跳转到对应客户端。 |
+| **DeepSeek Harness** | 跟踪流式输出、待办清单和操作卡片，切回对应应用。 |
+| **iTerm2** | 按会话 ID、终端设备或唯一标题定位窗格。 |
+| **自定义脚本** | 通过 `/api/event` 推送任务和审批卡，通过 `/api/quota` 推送用量。 |
+
+<details>
+<summary>查看数据来源与文件路径</summary>
+
+- **Antigravity** · 本地 `transcript.jsonl`、`annotations/*.pbtxt`、`conversation_summaries.db` 与 `agy usage --json`
+- **Claude Code** · `~/.claude/projects/*/*.jsonl`、Claude Desktop 会话与本地 Hook 桥接（`:17890`）
+- **Codex** · `~/.codex/sessions/**/*.jsonl[.zst]` + `state_5.sqlite` & `thread_history_1.sqlite`
+- **DeepSeek Harness** · `~/.dsh/sessions/*/*/session.v4.jsonl.zstd` + `session_projcache`（兼容旧版 `~/.deepseek`）
+- **iTerm2** · Apple Events 终端会话读取
+- **自定义脚本** · 本地 HTTP API（`127.0.0.1:17890`）
+
+</details>
+
+## 安装使用
+
+### 下载应用
+
+1. 前往 [GitHub Releases](https://github.com/JuanWithJunJie/NotchPulse/releases) 下载最新 `NotchPulse-v*.zip`。
+2. 解压后将 `NotchPulse.app` 拖入 `/Applications` 文件夹。
+3. 发布包采用本地 ad-hoc 签名，未经 Apple 公证。请先核对下载来源。遇到系统提示时，请参阅 [Apple 安全打开应用指南](https://support.apple.com/zh-cn/102445)。
+
+### 从源码编译
+
+需要 macOS 14.0+ 和 Xcode Command Line Tools（Swift 5.9+）。
+*若需监控 DeepSeek Harness 0.2.x 或 Codex `.zst` 压缩日志，建议先执行 `brew install zstd`。*
+
+```bash
+git clone https://github.com/JuanWithJunJie/NotchPulse.git
+cd NotchPulse
+swift test
+./scripts/build-app.sh
+open dist/NotchPulse.app
+```
+
+构建脚本会验证签名并保留已有安装。首次安装可用 `./scripts/build-app.sh --install`。升级时请退出应用，在 Finder 中替换旧版本。应用移到最终位置后再复制 Hook 配置。
+
+开发调试时可以跳过打包，直接运行应用。
+
+```bash
+swift run
+```
+
+## 接入 Claude Code 同步审批 Hooks
+
+把应用移到最终安装位置后再配置。收到 Claude Code 的 `PermissionRequest` 时，就能直接在刘海里选「允许」或「拒绝」。
+
+1. 打开 NotchPulse 右上角的「设置」。
+2. 点击 **「复制 Claude Code Hooks 配置」**。
+3. 将复制出的 `hooks` 字段合并到 `~/.claude/settings.json` 即可。
+
+自动展开和悬停不会抢走当前应用的键盘焦点。可直接点选决定，或按 ⌥Space 聚焦审批卡，用 ←/→ 切换请求，回车允许，Esc 拒绝。设置和额度详情页禁用审批快捷键。10 秒后悬浮岛收起，同步审批仍可等待至 120 秒，超时返回拒绝。若桥接服务离线，脚本不返回决定，由 Claude Code 自行处理权限请求。参见 [Claude Code Hooks 文档](https://code.claude.com/docs/en/hooks#permissionrequest)。
 
 ## 会话与额度
 
@@ -72,49 +121,9 @@
 
 跳转优先使用已验证客户端的会话链接或 iTerm2 窗格标识。部分桌面客户端需要在「通用」中前往系统设置授权辅助功能。客户端未通过校验或目标不唯一时，可能仅切换应用或提示无法定位。请在实际客户端确认目标。
 
-## 安装使用
-
-### 方式一：直接下载安装包（推荐）
-
-1. 前往 [GitHub Releases](https://github.com/JuanWithJunJie/NotchPulse/releases) 下载最新 `NotchPulse-v*.zip`。
-2. 解压后将 `NotchPulse.app` 拖入 `/Applications` 文件夹。
-3. 发布包采用本地 ad-hoc 签名，未经 Apple 公证。请先核对下载来源。遇到系统提示时，请参阅 [Apple 安全打开应用指南](https://support.apple.com/zh-cn/102445)。
-
-已发布的安装包可能早于本文描述的改动，体验当前分支请从源码编译。
-
-### 方式二：从源码编译
-
-**环境要求**：macOS 14.0+ 与 Xcode Command Line Tools（Swift 5.9+）。  
-*（可选：若需监控 DeepSeek Harness 0.2.x 或 Codex `.zst` 压缩日志，建议先执行 `brew install zstd`。）*
-
-```bash
-git clone https://github.com/JuanWithJunJie/NotchPulse.git
-cd NotchPulse
-swift test
-./scripts/build-app.sh
-open dist/NotchPulse.app
-```
-
-构建脚本会验证签名并保留已有安装。首次安装可用 `./scripts/build-app.sh --install`。升级时请退出应用，在 Finder 中替换旧版本。应用移到最终位置后再复制 Hook 配置。
-
-开发调试可直接运行
-```bash
-swift run
-```
-
-## 接入 Claude Code 同步审批 Hooks
-
-配置后，Claude Code 触发 `PermissionRequest` 时会直接弹出在刘海里，点击「允许 / 拒绝」即可同步返回结果：
-
-1. 打开 NotchPulse → 点击右上角 ⚙️ **设置**；
-2. 点击 **「复制 Claude Code Hooks 配置」**；
-3. 将复制出的 `hooks` 字段合并到 `~/.claude/settings.json` 即可。
-
-自动展开和悬停不会抢走当前应用的键盘焦点。可直接点选决定，或按 ⌥Space 聚焦审批卡，用 ←/→ 切换请求，回车允许，Esc 拒绝。设置和额度详情页禁用审批快捷键。10 秒后悬浮岛收起，同步审批仍可等待至 120 秒，超时返回拒绝。若桥接服务离线，脚本不返回决定，由 Claude Code 自行处理权限请求。参见 [Claude Code Hooks 文档](https://code.claude.com/docs/en/hooks#permissionrequest)。
-
 ## 本地 HTTP API
 
-NotchPulse 仅在本地回环地址 `127.0.0.1:17890` 监听：
+服务监听 `127.0.0.1:17890`。本机进程可以免认证读取状态和发送事件，请勿转发此端口。
 
 | 接口 | 方法 | 说明 |
 | :--- | :--- | :--- |
@@ -131,13 +140,17 @@ NotchPulse 仅在本地回环地址 `127.0.0.1:17890` 监听：
 - 向 `/api/quota` 推送两个窗口的**已用**百分比，例如 `{"percent5h":20,"percent7d":45,"provider":"Codex"}`。两项都须为 0 至 100 的整数。自定义额度按平台保留到该平台下一次成功同步账户额度或应用重启。省略平台时归入 Webhook。
 - 向 `/api/event` 发送 `{"id":"custom-build-1","closed":true}` 可关闭对应会话，并拒绝其未决审批。也可将 `state` 设为 `closed`、`ended`、`session_end`、`sessionend` 或 `terminated`。Claude 的 `Stop` 结束本轮，`SessionEnd` 移除会话。
 
-推送示例
+下面的命令会显示一条构建任务。实际构建由你自己的脚本执行。
 
 ```bash
 curl http://127.0.0.1:17890/api/event \
   -H 'Content-Type: application/json' \
   -d '{"id":"custom-build-1","title":"夜间构建","state":"running","tasks":[{"title":"编译","status":"done"},{"title":"集成测试","status":"in_progress"}]}'
 ```
+
+## 项目结构
+
+[应用入口](Sources/NotchPulse/App) · [本地服务](Sources/NotchPulse/Services) · [界面与像素伙伴](Sources/NotchPulse/Views) · [测试](Tests/NotchPulseTests)
 
 ## 隐私与安全
 
@@ -153,3 +166,7 @@ curl http://127.0.0.1:17890/api/event \
 ## 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源。Copyright © 2026 [JuanWithJunJie](https://github.com/JuanWithJunJie)。
+
+---
+
+[Jero](https://github.com/JuanWithJunJie) · [设计规范](DESIGN.md) · 想让两个模型分工写代码和审查补丁？试试 [multi-agent-dev](https://github.com/JuanWithJunJie/multi-agent-dev)。
