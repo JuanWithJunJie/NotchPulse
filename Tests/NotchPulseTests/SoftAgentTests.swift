@@ -60,6 +60,33 @@ final class SoftAgentTests: XCTestCase {
         }
     }
 
+    func testTwinStarsStayInsideCanvasThroughoutOrbit() throws {
+        let cases: [(SessionActivityState, PixelCue?)] = [
+            (.running, nil), (.running, .click), (.running, .encore),
+            (.waitingApproval, .approval), (.error, .failure)
+        ]
+        for large in [false, true] {
+            for (activity, cue) in cases {
+                for frame in 0..<80 {
+                    let pose = SoftPose(source: .antigravity, activity: activity, frame: frame,
+                                        cue: cue, accent: cue == nil ? 0 : 10)
+                    let image = try XCTUnwrap(SoftArt.image(pose, large: large))
+                    let data = try XCTUnwrap(image.dataProvider?.data) as Data
+                    let last = image.width - 1
+                    func hasInk(_ x: Int, _ y: Int) -> Bool {
+                        data[y * image.bytesPerRow + x * 4 + 3] > 0
+                    }
+                    if (0...last).contains(where: { i in
+                        hasInk(0, i) || hasInk(last, i) || hasInk(i, 0) || hasInk(i, last)
+                    }) {
+                        XCTFail("Artwork touches the \(image.width) px canvas edge at \(pose)")
+                        break
+                    }
+                }
+            }
+        }
+    }
+
     func testSoftCuesAreShortAndDistinctPerAgent() throws {
         for arcade in [false, true] {
             for cue: PixelCue in [.click, .approval, .taskCompleted, .failure, .allow, .deny, .stepDone, .heart, .star, .encore] {

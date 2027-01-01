@@ -5,6 +5,42 @@ import XCTest
 
 @MainActor
 final class RenderSmokeTests: XCTestCase {
+    func testAmbientMotionResumesAfterReactionWithoutParentUpdates() async throws {
+        _ = NSApplication.shared
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || NSScreen.main == nil,
+                      "Ambient motion requires an active display with motion enabled")
+        let bounds = NSRect(x: 0, y: 0, width: 66, height: 66)
+        let panel = NSPanel(contentRect: bounds, styleMask: [.nonactivatingPanel, .borderless],
+                            backing: .buffered, defer: false)
+        panel.ignoresMouseEvents = true
+        panel.alphaValue = 0.02
+        let host = NSHostingView(rootView: SoftMascotView(source: .codex, activity: .running, size: 66))
+        panel.contentView = host
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+
+        func snapshot() throws -> Data {
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: bounds))
+            host.cacheDisplay(in: bounds, to: bitmap)
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
+
+        // A working pose model alone cannot detect a stalled SwiftUI timeline.
+        for cue: PixelCue in [.click, .encore] {
+            let reaction = PixelReaction(cue)
+            host.rootView = SoftMascotView(source: .codex, activity: .running, size: 66,
+                                           reaction: reaction)
+            let end = try XCTUnwrap(reaction.dates(reduced: false).last)
+            try await Task.sleep(for: .seconds(end.timeIntervalSinceNow + 0.2))
+            var frames = Set<Data>()
+            for _ in 0..<5 {
+                try await Task.sleep(for: .milliseconds(120))
+                frames.insert(try snapshot())
+            }
+            XCTAssertGreaterThan(frames.count, 1, "Ambient motion stopped after \(cue)")
+        }
+    }
+
     func testApprovalBannerFitsShortCommandsAndBoundsLongOnes() {
         _ = NSApplication.shared
         let state = makeState()
