@@ -10,42 +10,41 @@ struct SoftMascotView: View {
     var still = false
 
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var activeReaction: PixelReaction?
 
     private var base: SoftPose { SoftPose(source: source, activity: activity) }
 
     @ViewBuilder var body: some View {
-        if still || base.interval == nil {
-            image(base)
-        } else if let reaction, reaction.phase(at: .now, reduced: reduced) != .rest {
-            let dates = reaction.dates(reduced: reduced)
-            let end = dates.last?.timeIntervalSince(reaction.start) ?? 0
-            let steps = reduced ? [] : stride(from: 0.05, to: end, by: 0.05).map(reaction.start.addingTimeInterval)
-            TimelineView(.explicit(Set(dates + steps).sorted())) { tick in
-                if reaction.phase(at: tick.date, reduced: reduced) == .rest {
-                    ambient
+        if let interval = base.interval, !still {
+            // Keep one clock alive. A nested clock stops when its outer timeline ends.
+            Group {
+                if reduced {
+                    image(pose(at: .now))
                 } else {
-                    image(pose(at: tick.date, reaction: reaction))
+                    TimelineView(.animation(minimumInterval: activeReaction == nil ? interval : 0.05)) { tick in
+                        image(pose(at: tick.date))
+                    }
                 }
             }
-            .id(reaction.start)
-        } else {
-            ambient
-        }
-    }
-
-    @ViewBuilder private var ambient: some View {
-        if let interval = base.interval, !reduced {
-            TimelineView(.animation(minimumInterval: interval)) { tick in
-                image(pose(at: tick.date, reaction: nil))
+            .task(id: reaction) {
+                // Return slow states to their normal cadence even if the parent keeps the cue.
+                guard !Task.isCancelled else { return }
+                guard let reaction, let end = reaction.dates(reduced: reduced).last, end > .now else {
+                    activeReaction = nil
+                    return
+                }
+                activeReaction = reaction
+                try? await Task.sleep(for: .seconds(end.timeIntervalSinceNow))
+                if !Task.isCancelled { activeReaction = nil }
             }
         } else {
             image(base)
         }
     }
 
-    private func pose(at date: Date, reaction: PixelReaction?) -> SoftPose {
+    private func pose(at date: Date) -> SoftPose {
         let phase = sessionID.utf8.reduce(0) { ($0 * 31 + Int($1)) % 80 }
-        return base.at(date, phase: phase, reaction: reaction, reduced: reduced)
+        return base.at(date, phase: phase, reaction: activeReaction, reduced: reduced)
     }
 
     @ViewBuilder private func image(_ pose: SoftPose) -> some View {

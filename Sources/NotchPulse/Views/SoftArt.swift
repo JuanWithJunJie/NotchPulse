@@ -250,14 +250,16 @@ struct SoftArt {
         let orbit = time - 0.78 + encore * .pi
         let depth = sin(orbit)
         func satellite() {
-            let x = 46 + 48 * cos(orbit)
-            let y = 51 + 34 * depth - 8 * cos(orbit)
+            // Center the orbit on the canvas and leave room for the rotating tips,
+            // including the outer layer's tap scale, tilt and error shake.
+            let x = 50 + 39 * cos(orbit)
+            let y = 51 + 31 * depth - 7 * cos(orbit)
             layer(angle: 180 * time / .pi, pivot: .init(x: x, y: y)) {
                 star(x, y, 10 + 1.5 * depth, 0xD1C2FF)
             }
         }
         if depth <= 0 { satellite() }
-        layer(angle: -energy * 10 * sin(time) + encore * 90) {
+        layer(angle: -energy * 10 * sin(time) + encore * 90, pivot: CGPoint(x: 46, y: 51)) {
             star(46, 51, 44, tint)
             if large {
                 oval(38, 27, 3, 5, 0xFFFFFF, alpha: 0.65)
